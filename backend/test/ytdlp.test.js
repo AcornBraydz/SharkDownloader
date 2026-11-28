@@ -32,6 +32,7 @@ test('un VOD de Twitch con varios fragmentos de inicialización se reintenta con
     const partial = path.join(dir, 'job.mp4.part');
     const final = path.join(dir, 'job.mp4');
     const exec = t.mock.method(ytDlp, 'exec', (_url, flags) => fakeChild(() => {
+        assert.equal(flags.concurrentFragments, 4);
         if (!flags.downloader) {
             fs.writeFileSync(partial, 'incompleto');
             throw Object.assign(new Error('yt-dlp --max-filesize 32'), {

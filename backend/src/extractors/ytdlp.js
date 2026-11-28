@@ -191,6 +191,7 @@ async function downloadAttempt({ url, selector, jobId, signal, onProgress }, fla
         output: outputTemplate,
         ffmpegLocation: ffmpegPath,
         mergeOutputFormat: 'mp4',
+        concurrentFragments: 4,
         maxFilesize: String(config.maxFileSizeBytes),
         newline: true,
         noMtime: true,
