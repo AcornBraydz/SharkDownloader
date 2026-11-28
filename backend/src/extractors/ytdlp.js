@@ -72,10 +72,14 @@ async function getInfo(url, opts) {
 
 async function infoFromRaw(raw, { signal } = {}) {
     const sourceFormats = raw.formats?.length ? raw.formats : [raw];
-    const formatsWithoutDimensions = sourceFormats.filter(format =>
-        hasVideo(format) && !dimensions(format).shortSide && format.url &&
-        (isDirectHttp(format) || /^m3u8(?:_native)?$/.test(format.protocol || '')));
-    const measured = await Promise.all(formatsWithoutDimensions.slice(0, 3).map(async format => {
+    // Algunos manifiestos de Dailymotion anuncian una altura distinta de la del flujo de video.
+    const verifyHlsDimensions = raw.extractor_key === 'Dailymotion';
+    const formatsToMeasure = sourceFormats.filter(format => {
+        if (!format.url || !hasVideo(format)) return false;
+        const hls = /^m3u8(?:_native)?$/.test(format.protocol || '');
+        return (hls && verifyHlsDimensions) || (!dimensions(format).shortSide && (hls || isDirectHttp(format)));
+    });
+    const measured = await Promise.all(formatsToMeasure.slice(0, 3).map(async format => {
         const hls = !isDirectHttp(format);
         const { filesize, ...size } = await probeMedia(format.url, { headers: format.http_headers, signal, hls });
         return [format, {
@@ -192,6 +196,7 @@ async function downloadAttempt({ url, selector, jobId, signal, onProgress }, fla
         ffmpegLocation: ffmpegPath,
         mergeOutputFormat: 'mp4',
         concurrentFragments: 4,
+        abortOnUnavailableFragments: true,
         maxFilesize: String(config.maxFileSizeBytes),
         newline: true,
         noMtime: true,

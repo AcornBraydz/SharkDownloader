@@ -9,9 +9,21 @@ const { PassThrough } = require('node:stream');
 const test = require('node:test');
 const ytDlp = require('yt-dlp-exec');
 const config = require('../src/config');
+const { fromYtDlpError } = require('../src/errors');
 const { download } = require('../src/extractors/ytdlp');
 
 const twitchVod = 'https://www.twitch.tv/videos/123';
+
+test('una publicación sin video se informa como NO_VIDEO', () => {
+    const err = fromYtDlpError(new Error('[twitter] No video could be found in this tweet'));
+    assert.equal(err.code, 'NO_VIDEO');
+    assert.equal(err.status, 422);
+});
+
+test('un fragmento ausente no se confunde con un video eliminado', () => {
+    const err = fromYtDlpError(new Error('fragment 1 not found, unable to continue'), 'DOWNLOAD_FAILED');
+    assert.equal(err.code, 'UPSTREAM_UNAVAILABLE');
+});
 
 function fakeChild(run) {
     const child = Promise.resolve().then(run);
@@ -33,6 +45,7 @@ test('un VOD de Twitch con varios fragmentos de inicialización se reintenta con
     const final = path.join(dir, 'job.mp4');
     const exec = t.mock.method(ytDlp, 'exec', (_url, flags) => fakeChild(() => {
         assert.equal(flags.concurrentFragments, 4);
+        assert.equal(flags.abortOnUnavailableFragments, true);
         if (!flags.downloader) {
             fs.writeFileSync(partial, 'incompleto');
             throw Object.assign(new Error('yt-dlp --max-filesize 32'), {

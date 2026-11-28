@@ -21,6 +21,7 @@ const MESSAGES = {
     UNAVAILABLE: 'El video no está disponible (eliminado, bloqueado en tu región o inexistente).',
     LOGIN_REQUIRED: 'La plataforma pide iniciar sesión o verificar que no eres un bot. Intenta más tarde.',
     UPSTREAM_RATE_LIMIT: 'La plataforma está limitando las peticiones. Intenta en unos minutos.',
+    UPSTREAM_UNAVAILABLE: 'La plataforma no pudo entregar el video completo. Intenta de nuevo más tarde.',
     NO_VIDEO: 'No se encontró un video descargable en ese enlace.',
     TIMEOUT: 'La operación tardó demasiado y se canceló.',
     TOO_LARGE: 'El archivo supera el tamaño máximo permitido.',
@@ -56,6 +57,10 @@ function fromYtDlpError(err, fallbackCode = 'EXTRACTION_FAILED') {
     if (/HTTP Error 429|too many requests/i.test(text)) return appError('UPSTREAM_RATE_LIMIT', 503, err);
     if (/unsupported url|no suitable extractor/i.test(text)) return appError('UNSUPPORTED_SITE', 422, err);
     if (/requested format is not available/i.test(text)) return appError('FORMAT_UNAVAILABLE', 409, err);
+    if (/no video (?:could be )?found in this (?:post|tweet)/i.test(text)) return appError('NO_VIDEO', 422, err);
+    if (/HTTP Error 50[0234]|fragment \d+ not found, unable to continue/i.test(text)) {
+        return appError('UPSTREAM_UNAVAILABLE', 502, err);
+    }
     if (/video unavailable|not available|has been removed|does not exist|HTTP Error 404|geo.?restrict/i.test(text)) return appError('UNAVAILABLE', 422, err);
     if (/File is larger than max-filesize/i.test(`${text} ${err?.stdout || ''}`)) return appError('TOO_LARGE', 413, err);
     return appError(fallbackCode, 502, err);
