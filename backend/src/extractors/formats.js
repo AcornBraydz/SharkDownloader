@@ -30,7 +30,7 @@ function qualityLabel(shortSide) {
     if (!shortSide || !Number.isFinite(shortSide) || shortSide <= 0) return UNKNOWN_QUALITY;
     for (const [standard, label] of QUALITY_LADDER) {
         // 10% de tolerancia: 1072p o 1080x1350 siguen siendo "1080p"
-        if (shortSide >= standard * 0.9) return label;
+        if (Math.abs(shortSide - standard) <= standard * 0.1) return label;
     }
     return `${Math.round(shortSide)}p`;
 }
@@ -105,7 +105,7 @@ function buildFormats(info) {
     const list = Array.isArray(info.formats) && info.formats.length ? info.formats : [info];
 
     const audio = bestAudioOf(list);
-    const audioSize = audio ? sizeOf(audio, duration) : { bytes: 0, approx: true };
+    const audioBytes = audio ? sizeOf(audio, duration).bytes : null;
 
     const candidates = list.filter(hasVideo).map(f => {
         const { shortSide } = dimensions(f);
@@ -114,12 +114,11 @@ function buildFormats(info) {
         // y no ofrecen audio aparte; pedir "+bestaudio" ahí hace fallar la descarga.
         const needsMerge = f.acodec === 'none' && Boolean(audio);
         const video = sizeOf(f, duration, { videoOnly: needsMerge });
-        let filesize = video.bytes;
-        let filesizeApprox = video.approx;
-        if (needsMerge && filesize !== null) {
-            filesize += audioSize.bytes || 0;
-            filesizeApprox = filesizeApprox || audioSize.approx || !audio;
-        }
+        // La fusión cambia el tamaño del contenedor aunque ambas pistas tengan tamaño exacto.
+        const filesize = needsMerge
+            ? (video.bytes !== null && audioBytes !== null ? video.bytes + audioBytes : null)
+            : video.bytes;
+        const filesizeApprox = needsMerge || video.approx;
         return {
             id: String(f.format_id ?? 'best'),
             // El último "/id" es un respaldo: si no hay audio que unir, baja el video tal cual

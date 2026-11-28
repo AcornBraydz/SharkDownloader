@@ -9,6 +9,7 @@ test('qualityLabel usa la escala estándar con tolerancia', () => {
     assert.equal(qualityLabel(1080), 'Full HD (1080p)');
     assert.equal(qualityLabel(1072), 'Full HD (1080p)');
     assert.equal(qualityLabel(720), 'HD (720p)');
+    assert.equal(qualityLabel(160), '160p');
     assert.equal(qualityLabel(100), '100p');
     assert.equal(qualityLabel(0), 'Calidad original');
     assert.equal(qualityLabel(undefined), 'Calidad original');
@@ -41,7 +42,7 @@ test('formatos solo-video se combinan con el mejor audio y suman su tamaño', ()
     assert.equal(formats.length, 1);
     assert.equal(formats[0].selector, '137+bestaudio[ext=m4a]/137+bestaudio/137');
     assert.equal(formats[0].filesize, 51_000_000);
-    assert.equal(formats[0].filesizeApprox, false);
+    assert.equal(formats[0].filesizeApprox, true);
     assert.equal(formats[0].ext, 'mp4');
 });
 
@@ -66,6 +67,15 @@ test('el selector con audio siempre tiene respaldo al video solo', () => {
         { format_id: 'v', vcodec: 'avc1', acodec: 'none', ext: 'mp4', height: 720 },
     ] });
     assert.equal(f.selector, 'v+bestaudio[ext=m4a]/v+bestaudio/v');
+});
+
+test('un tamaño conocido solo para el video no se publica como tamaño de la fusión', () => {
+    const [f] = buildFormats({ formats: [
+        { format_id: 'a', vcodec: 'none', acodec: 'mp4a', ext: 'm4a' },
+        { format_id: 'v', vcodec: 'avc1', acodec: 'none', ext: 'mp4', height: 1080, filesize: 2500 },
+    ] });
+    assert.equal(f.filesize, null);
+    assert.equal(f.filesizeApprox, true);
 });
 
 test('por cada calidad se prefiere H.264 y luego mayor bitrate', () => {
