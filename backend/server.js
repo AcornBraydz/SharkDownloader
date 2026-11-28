@@ -55,6 +55,7 @@ const server = app.listen(config.port, config.host, async () => {
     if (config.accessPassword) logger.info('Acceso protegido con contraseña.');
 
     await runStartupChecks();
+    if (shuttingDown) return;
 
     if (config.openBrowser && process.platform === 'win32') {
         spawn('cmd', ['/c', 'start', '', localUrl], { windowsHide: true, stdio: 'ignore', detached: true }).unref();

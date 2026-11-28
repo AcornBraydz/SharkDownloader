@@ -32,9 +32,9 @@ echo Usa solo letras, numeros y guiones: sin espacios ni simbolos.
 set "ACCESS_PASSWORD="
 set /p "ACCESS_PASSWORD=Escribe una contrasena para tus amigos (minimo 8 caracteres): "
 if not defined ACCESS_PASSWORD goto :pedir
-call :longitud "%ACCESS_PASSWORD%"
-if %LEN% LSS 8 (
-    echo La contrasena es muy corta.
+powershell -NoProfile -NonInteractive -Command "if ($env:ACCESS_PASSWORD -cnotmatch '\A[A-Za-z0-9-]{8,}\z') { exit 1 }"
+if errorlevel 1 (
+    echo La contrasena debe tener al menos 8 letras, numeros o guiones.
     goto :pedir
 )
 
@@ -52,17 +52,6 @@ set ENABLE_TUNNEL=1
 cd backend
 node server.js
 goto :fin
-
-:longitud
-set "s=%~1"
-set LEN=0
-:loop
-if defined s (
-    set "s=%s:~1%"
-    set /a LEN+=1
-    goto :loop
-)
-exit /b
 
 :fin
 echo.
