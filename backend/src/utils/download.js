@@ -13,7 +13,7 @@ const STALL_TIMEOUT_MS = 30 * 1000;
  * Descarga una URL directa (CDN) a disco con progreso, límite de tamaño,
  * detección de conexiones colgadas y manejo correcto de errores de stream.
  */
-async function downloadToFile(url, destPath, { headers = {}, signal, onProgress = () => {} } = {}) {
+async function downloadToFile(url, destPath, { headers = {}, signal, onProgress = () => {}, maxBytes = config.maxFileSizeBytes } = {}) {
     const response = await safeFetch(url, { headers, signal });
     if (!response.ok || !response.body) {
         if (response.body) await response.body.cancel().catch(() => {});
@@ -23,7 +23,7 @@ async function downloadToFile(url, destPath, { headers = {}, signal, onProgress 
     }
 
     const total = Number.parseInt(response.headers.get('content-length'), 10) || 0;
-    if (total && total > config.maxFileSizeBytes) {
+    if (total && total > maxBytes) {
         await response.body.cancel().catch(() => {});
         throw appError('TOO_LARGE', 413);
     }
@@ -40,7 +40,7 @@ async function downloadToFile(url, destPath, { headers = {}, signal, onProgress 
         transform(chunk, _enc, cb) {
             received += chunk.length;
             resetStall();
-            if (received > config.maxFileSizeBytes) return cb(appError('TOO_LARGE', 413));
+            if (received > maxBytes) return cb(appError('TOO_LARGE', 413));
             onProgress({
                 status: 'downloading',
                 progress: total ? Math.min(100, (received / total) * 100) : 0,

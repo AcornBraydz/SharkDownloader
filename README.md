@@ -1,6 +1,8 @@
 # SharkDownloader 🦈
 
-Aplicación web para descargar videos de YouTube, TikTok (sin marca de agua), Twitch, Kick, Instagram, Facebook, X/Twitter, Reddit, Vimeo, Dailymotion y tv.fakings.com. El backend usa Node.js + [yt-dlp](https://github.com/yt-dlp/yt-dlp) + ffmpeg; el frontend, React + Vite.
+Aplicación web para descargar videos de YouTube, TikTok (sin marca de agua), Twitch, Kick, Instagram, Facebook, X/Twitter, Reddit, Vimeo, Dailymotion, tv.fakings.com, Pornhub y XNXX. El backend usa Node.js + [yt-dlp](https://github.com/yt-dlp/yt-dlp) + ffmpeg; el frontend, React + Vite.
+
+Para Reddit, puedes pegar el enlace público directo del video en `https://v.redd.it/…`. Si Reddit exige iniciar sesión para consultar la publicación, la app necesita ese enlace directo para descargar el video sin una cuenta.
 
 ## Requisitos
 

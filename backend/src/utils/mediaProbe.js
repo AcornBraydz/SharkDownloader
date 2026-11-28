@@ -161,4 +161,25 @@ async function probeMedia(url, { headers = {}, signal, hls = false } = {}) {
     }
 }
 
-module.exports = { probeMedia };
+/** Obtiene una portada cuando un MP4 público no trae una miniatura propia. */
+async function sampleThumbnail(url, signal) {
+    if (!ffmpegPath || signal?.aborted) return '';
+    const timeout = AbortSignal.timeout(PROBE_TIMEOUT_MS);
+    const sampleSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const sample = await readSample(url, { signal: sampleSignal }).catch(() => null);
+    if (!sample?.bytes.length || sampleSignal.aborted) return '';
+    return new Promise(resolve => {
+        const child = track(execFile(ffmpegPath, [
+            '-v', 'error', '-protocol_whitelist', 'pipe', '-threads', '1', '-max_pixels', '16777216',
+            '-f', 'mov', '-i', 'pipe:0',
+            '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=480:480:force_original_aspect_ratio=decrease',
+            '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1',
+        ], { windowsHide: true, signal: sampleSignal, encoding: 'buffer', maxBuffer: 128 * 1024 }, (err, jpeg) => {
+            resolve(!err && jpeg.length ? `data:image/jpeg;base64,${jpeg.toString('base64')}` : '');
+        }));
+        child.stdin.on('error', () => {});
+        child.stdin.end(sample.bytes);
+    });
+}
+
+module.exports = { probeMedia, sampleThumbnail };

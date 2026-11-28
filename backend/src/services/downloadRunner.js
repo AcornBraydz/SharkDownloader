@@ -4,7 +4,7 @@ const path = require('path');
 const config = require('../config');
 const logger = require('../logger');
 const { downloadToFile } = require('../utils/download');
-const { ytdlp, tiktok, fakings } = require('../extractors');
+const { ytdlp, tiktok, fakings, reddit } = require('../extractors');
 
 const EXPIRED_STATUSES = new Set([401, 403, 404, 410]);
 
@@ -27,6 +27,8 @@ async function refreshDirectUrl(site, url, signal) {
  */
 async function runDownload(job, { signal, onProgress }) {
     const { url, site, format } = job.payload;
+
+    if (site === 'reddit' && format.direct) return reddit.download(job.id, format, { signal, onProgress });
 
     if (format.direct) {
         const dest = path.join(config.tempDir, `${job.id}.${format.ext || 'mp4'}`);
