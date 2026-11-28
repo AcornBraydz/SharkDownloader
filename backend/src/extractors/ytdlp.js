@@ -10,6 +10,7 @@ const logger = require('../logger');
 const { appError, fromYtDlpError } = require('../errors');
 const { track, killTree } = require('../utils/process');
 const { filesForJob } = require('../utils/files');
+const { probeSize } = require('../utils/download');
 const { buildFormats, pickPreviewFormat } = require('./formats');
 
 const BINARY_PATH = require('yt-dlp-exec/src/constants').YOUTUBE_DL_PATH;
@@ -67,9 +68,10 @@ async function getInfo(url, opts) {
     return infoFromRaw(await getRawInfo(url, opts));
 }
 
-function infoFromRaw(raw) {
+async function infoFromRaw(raw) {
     const formats = buildFormats(raw);
     if (!formats.length) throw appError('NO_VIDEO', 422);
+    await fillMissingSizes(formats);
     return {
         title: raw.title || 'Video',
         thumbnail: pickThumbnail(raw),
@@ -79,12 +81,41 @@ function infoFromRaw(raw) {
     };
 }
 
+/**
+ * Para formatos sin tamaño (p. ej. Instagram) consulta el tamaño real al CDN,
+ * en paralelo y con timeout corto. Los formatos que se fusionan con audio no
+ * se consultan: el tamaño del video solo sería engañoso.
+ */
+async function fillMissingSizes(formats) {
+    await Promise.all(formats
+        .filter(f => !f.filesize && f.url && f.hasAudio)
+        .map(async f => {
+            const size = await probeSize(f.url, f.headers);
+            if (size) {
+                f.filesize = size;
+                f.filesizeApprox = false;
+            }
+        }));
+}
+
 function pickThumbnail(raw) {
     if (raw.thumbnail) return raw.thumbnail;
     if (Array.isArray(raw.thumbnails) && raw.thumbnails.length) {
         return raw.thumbnails[raw.thumbnails.length - 1].url || '';
     }
-    return '';
+    return twitchThumbnailFallback(raw);
+}
+
+/**
+ * Algunos VODs de Twitch llegan sin miniatura. Se reconstruye a partir de la
+ * URL del manifiesto (mismo método que usaba la versión anterior).
+ */
+function twitchThumbnailFallback(raw) {
+    if (!/^twitch/i.test(raw.extractor_key || raw.extractor || '')) return '';
+    const formats = Array.isArray(raw.formats) ? raw.formats : [];
+    const manifestUrl = raw.url || (formats.length ? formats[formats.length - 1].url : '') || '';
+    const m = manifestUrl.match(/^https:\/\/([a-z0-9_-]+)\.(?:cloudfront\.net|jtvnw\.net)\/([^/]+)\//i);
+    return m ? `https://static-cdn.jtvnw.net/cf_vods/${m[1]}/${m[2]}/thumb/thumb0-640x360.jpg` : '';
 }
 
 /**
@@ -213,4 +244,4 @@ function getVersion() {
     });
 }
 
-module.exports = { getInfo, getRawInfo, infoFromRaw, download, getVersion, isValidMedia, BINARY_PATH, BASE_FLAGS };
+module.exports = { getInfo, getRawInfo, infoFromRaw, pickThumbnail, download, getVersion, isValidMedia, BINARY_PATH, BASE_FLAGS };

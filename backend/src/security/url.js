@@ -1,7 +1,9 @@
 'use strict';
 
 const net = require('net');
-const dns = require('dns').promises;
+const dnsCallback = require('dns');
+const dns = dnsCallback.promises;
+const { Agent, fetch: undiciFetch } = require('undici');
 const config = require('../config');
 const { appError } = require('../errors');
 
@@ -127,12 +129,38 @@ async function assertPublicHost(hostname) {
 }
 
 /**
- * fetch que solo habla con direcciones públicas, revisa cada redirección
- * y tiene timeout hasta recibir las cabeceras.
- *
- * Limitación conocida: entre la resolución DNS y la conexión hay una ventana
- * (DNS rebinding). Para esta app es un riesgo aceptable; para eliminarlo del
- * todo habría que fijar la IP resuelta en el agente HTTP.
+ * Resolución DNS que se ejecuta en el momento de abrir el socket. Al validar
+ * aquí (y no solo antes de llamar a fetch) se cierra la ventana de DNS
+ * rebinding: la IP comprobada es exactamente la IP a la que se conecta.
+ */
+function guardedLookup(hostname, options, callback) {
+    if (typeof options === 'function') {
+        callback = options;
+        options = {};
+    }
+    dnsCallback.lookup(hostname, { all: true, verbatim: true }, (err, addresses) => {
+        if (err) return callback(err);
+        if (!addresses.length || addresses.some(a => isPrivateAddress(a.address))) {
+            return callback(appError('BLOCKED_ADDRESS', 403));
+        }
+        if (options && options.all) return callback(null, addresses);
+        return callback(null, addresses[0].address, addresses[0].family);
+    });
+}
+
+const guardedAgent = new Agent({ connect: { lookup: guardedLookup } });
+
+/** Busca un AppError dentro de la cadena de causas que arma undici. */
+function findAppError(err) {
+    for (let e = err, depth = 0; e && depth < 5; e = e.cause, depth++) {
+        if (e.name === 'AppError') return e;
+    }
+    return null;
+}
+
+/**
+ * fetch que solo habla con direcciones públicas (validadas al conectar),
+ * revisa cada redirección y tiene timeout hasta recibir las cabeceras.
  */
 async function safeFetch(url, options = {}) {
     const {
@@ -164,8 +192,16 @@ async function safeFetch(url, options = {}) {
         const timer = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
         let response;
         try {
-            response = await fetch(parsed.href, { method, headers, redirect: 'manual', signal: controller.signal });
+            response = await undiciFetch(parsed.href, {
+                method,
+                headers,
+                redirect: 'manual',
+                signal: controller.signal,
+                dispatcher: guardedAgent,
+            });
         } catch (err) {
+            const blocked = findAppError(err);
+            if (blocked) throw blocked;
             if (signal && signal.aborted) throw appError('CANCELED', 499, err);
             if (controller.signal.aborted) throw appError('TIMEOUT', 504, err);
             throw appError('UNAVAILABLE', 502, err);
@@ -189,5 +225,6 @@ module.exports = {
     validateUserUrl,
     isPrivateAddress,
     assertPublicHost,
+    guardedLookup,
     safeFetch,
 };

@@ -39,10 +39,33 @@ test('formatos solo-video se combinan con el mejor audio y suman su tamaño', ()
         ],
     });
     assert.equal(formats.length, 1);
-    assert.equal(formats[0].selector, '137+bestaudio[ext=m4a]/137+bestaudio');
+    assert.equal(formats[0].selector, '137+bestaudio[ext=m4a]/137+bestaudio/137');
     assert.equal(formats[0].filesize, 51_000_000);
     assert.equal(formats[0].filesizeApprox, false);
     assert.equal(formats[0].ext, 'mp4');
+});
+
+test('sin pista de audio separada no se pide "+bestaudio" (caso Instagram)', () => {
+    const formats = buildFormats({
+        formats: [
+            { format_id: '0', ext: 'mp4', protocol: 'https', acodec: 'none', url: 'https://cdn/0.mp4' },
+            { format_id: 'dash-1v', ext: 'mp4', protocol: 'https', vcodec: 'avc1', acodec: 'none', width: 640, height: 640, url: 'https://cdn/d.mp4' },
+        ],
+    });
+    for (const f of formats) {
+        assert.doesNotMatch(f.selector, /bestaudio/, f.id);
+        assert.equal(f.hasAudio, true, f.id);
+    }
+    const preview = pickPreviewFormat({ formats: [{ format_id: '0', ext: 'mp4', protocol: 'https', acodec: 'none', height: 640, url: 'https://cdn/0.mp4' }] });
+    assert.equal(preview.url, 'https://cdn/0.mp4');
+});
+
+test('el selector con audio siempre tiene respaldo al video solo', () => {
+    const [f] = buildFormats({ formats: [
+        { format_id: 'a', vcodec: 'none', acodec: 'mp4a', ext: 'm4a' },
+        { format_id: 'v', vcodec: 'avc1', acodec: 'none', ext: 'mp4', height: 720 },
+    ] });
+    assert.equal(f.selector, 'v+bestaudio[ext=m4a]/v+bestaudio/v');
 });
 
 test('por cada calidad se prefiere H.264 y luego mayor bitrate', () => {
@@ -90,6 +113,17 @@ test('vista previa: MP4 progresivo por HTTP, cercano a 480p; nada si solo hay HL
     });
     assert.equal(preview.url, 'https://cdn/18');
     assert.equal(pickPreviewFormat({ formats: [{ format_id: 'hls', vcodec: 'avc1', acodec: 'mp4a', ext: 'mp4', protocol: 'm3u8_native', url: 'https://x/a.m3u8' }] }), null);
+});
+
+test('miniatura: usa thumbnail, luego thumbnails[], y reconstruye la de Twitch', () => {
+    const { pickThumbnail } = require('../src/extractors/ytdlp');
+    assert.equal(pickThumbnail({ thumbnail: 'https://a/t.jpg' }), 'https://a/t.jpg');
+    assert.equal(pickThumbnail({ thumbnails: [{ url: 'https://a/1.jpg' }, { url: 'https://a/2.jpg' }] }), 'https://a/2.jpg');
+    assert.equal(
+        pickThumbnail({ extractor_key: 'TwitchVod', formats: [{ url: 'https://d2nvs31859zcd8.cloudfront.net/abc123_canal_456/chunked/index-dvr.m3u8' }] }),
+        'https://static-cdn.jtvnw.net/cf_vods/d2nvs31859zcd8/abc123_canal_456/thumb/thumb0-640x360.jpg',
+    );
+    assert.equal(pickThumbnail({ extractor_key: 'Youtube', formats: [] }), '');
 });
 
 test('toPublicFormat no expone URLs ni selectores internos', () => {

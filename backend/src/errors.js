@@ -29,6 +29,7 @@ const MESSAGES = {
     DISK_FULL: 'El servidor no tiene espacio suficiente en disco.',
     INFO_EXPIRED: 'La información del video expiró. Vuelve a analizar la URL.',
     INVALID_FORMAT: 'El formato elegido no es válido para este video.',
+    FORMAT_UNAVAILABLE: 'Ese formato ya no está disponible. Vuelve a analizar el video o elige otra calidad.',
     JOB_NOT_FOUND: 'La descarga no existe o ya expiró.',
     FILE_NOT_READY: 'El archivo todavía no está listo o ya expiró.',
     CANCELED: 'Descarga cancelada.',
@@ -54,6 +55,7 @@ function fromYtDlpError(err, fallbackCode = 'EXTRACTION_FAILED') {
     if (/sign in to confirm|confirm you.?re not a bot|cookies/i.test(text)) return appError('LOGIN_REQUIRED', 422, err);
     if (/HTTP Error 429|too many requests/i.test(text)) return appError('UPSTREAM_RATE_LIMIT', 503, err);
     if (/unsupported url|no suitable extractor/i.test(text)) return appError('UNSUPPORTED_SITE', 422, err);
+    if (/requested format is not available/i.test(text)) return appError('FORMAT_UNAVAILABLE', 409, err);
     if (/video unavailable|not available|has been removed|does not exist|HTTP Error 404|geo.?restrict/i.test(text)) return appError('UNAVAILABLE', 422, err);
     if (/File is larger than max-filesize|max-filesize/i.test(text)) return appError('TOO_LARGE', 413, err);
     return appError(fallbackCode, 502, err);

@@ -109,7 +109,10 @@ function buildFormats(info) {
 
     const candidates = list.filter(hasVideo).map(f => {
         const { shortSide } = dimensions(f);
-        const needsMerge = f.acodec === 'none';
+        // Solo se une con audio si existe una pista de audio separada. Algunos
+        // sitios (Instagram) marcan acodec "none" en archivos que sí traen audio
+        // y no ofrecen audio aparte; pedir "+bestaudio" ahí hace fallar la descarga.
+        const needsMerge = f.acodec === 'none' && Boolean(audio);
         const video = sizeOf(f, duration, { videoOnly: needsMerge });
         let filesize = video.bytes;
         let filesizeApprox = video.approx;
@@ -119,8 +122,9 @@ function buildFormats(info) {
         }
         return {
             id: String(f.format_id ?? 'best'),
+            // El último "/id" es un respaldo: si no hay audio que unir, baja el video tal cual
             selector: needsMerge
-                ? `${f.format_id}+bestaudio[ext=m4a]/${f.format_id}+bestaudio`
+                ? `${f.format_id}+bestaudio[ext=m4a]/${f.format_id}+bestaudio/${f.format_id}`
                 : String(f.format_id ?? 'best'),
             label: qualityLabel(shortSide),
             height: shortSide || null,
@@ -160,9 +164,11 @@ function buildFormats(info) {
  */
 function pickPreviewFormat(info) {
     const list = Array.isArray(info.formats) && info.formats.length ? info.formats : [info];
+    // Sin audio separado, un acodec "none" no es fiable (ver buildFormats)
+    const separateAudio = list.some(isAudioOnly);
     const progressive = list.filter(f =>
         hasVideo(f) &&
-        f.acodec !== 'none' &&
+        (f.acodec !== 'none' || !separateAudio) &&
         (f.ext === 'mp4' || !f.ext) &&
         isDirectHttp(f)
     );

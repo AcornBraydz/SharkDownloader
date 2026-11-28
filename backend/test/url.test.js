@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validateUserUrl, isPrivateAddress, detectSite, safeFetch } = require('../src/security/url');
+const { validateUserUrl, isPrivateAddress, detectSite, safeFetch, guardedLookup } = require('../src/security/url');
 
 test('acepta URLs de sitios soportados y normaliza', () => {
     const r = validateUserUrl('  https://www.youtube.com/watch?v=abc  ');
@@ -56,6 +56,17 @@ test('isPrivateAddress detecta rangos internos, incluidos IPv4 mapeados en IPv6'
     for (const ip of ['8.8.8.8', '142.250.72.14', '2606:4700:4700::1111']) {
         assert.equal(isPrivateAddress(ip), false, ip);
     }
+});
+
+test('guardedLookup rechaza IPs privadas al momento de conectar (anti DNS rebinding)', async () => {
+    const lookup = host => new Promise(resolve => guardedLookup(host, { all: false }, (err, address) => resolve({ err, address })));
+    for (const host of ['127.0.0.1', '10.0.0.5', '::1']) {
+        const { err } = await lookup(host);
+        assert.equal(err && err.code, 'BLOCKED_ADDRESS', host);
+    }
+    const { err, address } = await lookup('8.8.8.8');
+    assert.equal(err, null);
+    assert.equal(address, '8.8.8.8');
 });
 
 test('safeFetch bloquea direcciones privadas antes de conectar', async () => {
