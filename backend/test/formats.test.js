@@ -58,6 +58,14 @@ test('formatos solo-video se combinan con el mejor audio y suman su tamaño', ()
     assert.equal(formats[0].ext, 'mp4');
 });
 
+test('Vimeo combina el audio aunque el manifiesto no indique su códec', () => {
+    const [format] = buildFormats({ formats: [
+        { format_id: 'audio-high-English', vcodec: 'none', protocol: 'm3u8_native', ext: 'mp4' },
+        { format_id: 'hls-360', height: 360, acodec: 'none', protocol: 'm3u8_native', ext: 'mp4' },
+    ] });
+    assert.equal(format.selector, 'hls-360+bestaudio[ext=m4a]/hls-360+bestaudio/hls-360');
+});
+
 test('sin pista de audio separada no se pide "+bestaudio" (caso Instagram)', () => {
     const formats = buildFormats({
         formats: [

@@ -63,7 +63,7 @@ function hasVideo(f) {
 }
 
 function isAudioOnly(f) {
-    return f.vcodec === 'none' && f.acodec && f.acodec !== 'none';
+    return f.vcodec === 'none' && f.acodec !== 'none' && f.ext !== 'mhtml' && f.protocol !== 'mhtml';
 }
 
 function codecScore(vcodec = '') {

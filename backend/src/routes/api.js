@@ -84,7 +84,7 @@ function createApiRouter({ jobs, infoCache }) {
             clientId: req.ip,
             title: entry.title,
             ext: format.ext,
-            payload: { url: entry.url, site: entry.site, format },
+            payload: { url: entry.downloadUrl || entry.url, site: entry.site, format },
         });
         res.status(202).json(jobs.toPublic(job));
     });
