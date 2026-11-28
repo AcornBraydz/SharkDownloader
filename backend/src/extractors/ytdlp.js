@@ -100,8 +100,11 @@ async function fillMissingSizes(formats) {
 
 function pickThumbnail(raw) {
     if (raw.thumbnail) return raw.thumbnail;
-    if (Array.isArray(raw.thumbnails) && raw.thumbnails.length) {
-        return raw.thumbnails[raw.thumbnails.length - 1].url || '';
+    const thumbnail = Array.isArray(raw.thumbnails) && raw.thumbnails.findLast(item => item?.url);
+    if (thumbnail) return thumbnail.url;
+    if ((raw.extractor_key === 'KickVOD' || raw.extractor === 'kick:vod') &&
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(raw.id)) {
+        return `https://web.kick.com/api/v1/videos/${raw.id}/thumbnail.jpeg`;
     }
     return twitchThumbnailFallback(raw);
 }

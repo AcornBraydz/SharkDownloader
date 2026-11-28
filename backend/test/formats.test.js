@@ -136,6 +136,15 @@ test('miniatura: usa thumbnail, luego thumbnails[], y reconstruye la de Twitch',
     assert.equal(pickThumbnail({ extractor_key: 'Youtube', formats: [] }), '');
 });
 
+test('usa la miniatura pública de un VOD de Kick si yt-dlp no la devuelve', () => {
+    const { pickThumbnail } = require('../src/extractors/ytdlp');
+    const id = '01a22350-c2a8-7a62-a71a-3155aa811a75';
+    assert.equal(pickThumbnail({ extractor_key: 'KickVOD', id, thumbnails: [{}] }),
+        `https://web.kick.com/api/v1/videos/${id}/thumbnail.jpeg`);
+    assert.equal(pickThumbnail({ extractor_key: 'KickVOD', id: '../otro' }), '');
+    assert.equal(pickThumbnail({ extractor_key: 'KickClip', id }), '');
+});
+
 test('toPublicFormat no expone URLs ni selectores internos', () => {
     const [f] = buildFormats({ formats: [{ format_id: 'x', vcodec: 'avc1', acodec: 'none', ext: 'mp4', height: 720, url: 'https://secret/cdn' }] });
     const pub = toPublicFormat(f);
