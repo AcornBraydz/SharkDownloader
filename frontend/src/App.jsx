@@ -59,6 +59,7 @@ function App() {
   const [job, setJob] = useState(null); // { id, infoId, formatId, title, status, progress, ... }
   const [creatingJob, setCreatingJob] = useState(false);
   const [pollError, setPollError] = useState(null);
+  const [cancellation, setCancellation] = useState(null);
   const [showPreview, setShowPreview] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [thumbFailed, setThumbFailed] = useState(false);
@@ -66,7 +67,9 @@ function App() {
   const pollTimer = useRef(null);
   const pollRequest = useRef(null);
   const infoRequest = useRef(null);
+  const analyzedInfoId = useRef(null);
   const createRequest = useRef(null);
+  const cancelRequest = useRef(null);
 
   const stopPolling = useCallback(() => {
     clearTimeout(pollTimer.current);
@@ -80,6 +83,7 @@ function App() {
     stopPolling();
     infoRequest.current?.abort();
     createRequest.current?.abort();
+    cancelRequest.current?.abort();
   }, [stopPolling]);
 
   const isJobActive = job && !FINAL_STATES.includes(job.status);
@@ -92,6 +96,7 @@ function App() {
     infoRequest.current?.abort();
     const controller = new AbortController();
     infoRequest.current = controller;
+    analyzedInfoId.current = null;
 
     setLoadingInfo(true);
     setError(null);
@@ -102,9 +107,12 @@ function App() {
 
     try {
       const data = await api(`/api/info?url=${encodeURIComponent(target)}`, { signal: controller.signal });
-      if (infoRequest.current === controller) setVideoInfo(data);
+      if (infoRequest.current === controller) {
+        analyzedInfoId.current = data.infoId;
+        setVideoInfo(data);
+      }
     } catch (err) {
-      if (err.name !== 'AbortError') setError(err.message);
+      if (infoRequest.current === controller && !controller.signal.aborted) setError(err.message);
     } finally {
       if (infoRequest.current === controller) {
         infoRequest.current = null;
@@ -158,6 +166,9 @@ function App() {
 
   const handleDownload = async (format) => {
     if (!videoInfo || isJobActive || createRequest.current) return;
+    cancelRequest.current?.abort();
+    cancelRequest.current = null;
+    setCancellation(null);
     const controller = new AbortController();
     createRequest.current = controller;
     setCreatingJob(true);
@@ -173,8 +184,11 @@ function App() {
     } catch (err) {
       if (controller.signal.aborted) return;
       if (err.code === 'INFO_EXPIRED') {
-        setVideoInfo((current) => current?.infoId === videoInfo.infoId ? null : current);
-        setError(err.message);
+        if (analyzedInfoId.current === videoInfo.infoId) {
+          analyzedInfoId.current = null;
+          setVideoInfo(null);
+          setError(err.message);
+        }
         return;
       }
       setJob({ id: null, infoId: videoInfo.infoId, formatId: format.id, status: 'error', error: { message: err.message } });
@@ -187,13 +201,23 @@ function App() {
   };
 
   const handleCancel = async () => {
-    if (!job?.id) return;
+    if (!job?.id || cancelRequest.current || cancellation?.pending) return;
+    const { id } = job;
+    const controller = new AbortController();
+    cancelRequest.current = controller;
+    setCancellation({ id, pending: true });
     try {
-      await api(`/api/jobs/${job.id}`, { method: 'DELETE' });
-    } catch {
-      // Si ya terminó o expiró, el siguiente sondeo lo reflejará
+      await api(`/api/jobs/${id}`, { method: 'DELETE', signal: controller.signal });
+      if (!controller.signal.aborted) pollJob(id);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      if (err.code === 'JOB_NOT_FOUND') {
+        pollJob(id);
+      } else {
+        setCancellation({ id, error: 'No se pudo cancelar la descarga. Vuelve a intentarlo.' });
+      }
     } finally {
-      if (pollError) pollJob(job.id);
+      if (cancelRequest.current === controller) cancelRequest.current = null;
     }
   };
 
@@ -203,6 +227,13 @@ function App() {
   );
   const retryStatus = pollError && job?.id && isJobActive && (
     <button type="button" className="btn btn-cancel" onClick={() => pollJob(job.id)}>Consultar estado</button>
+  );
+  const currentCancellation = isJobActive && cancellation?.id === job.id ? cancellation : null;
+  const jobStatus = currentCancellation?.error || pollError || statusText(job);
+  const cancelButton = isJobActive && job.id && (
+    <button type="button" className="btn btn-cancel" onClick={handleCancel} disabled={currentCancellation?.pending}>
+      {currentCancellation?.pending ? 'Cancelando…' : 'Cancelar'}
+    </button>
   );
 
   return (
@@ -254,10 +285,10 @@ function App() {
 
           {job && !jobForThisVideo && (isJobActive || fileLink) && (
             <div className="notice" role="status">
-              <span>«{job.title}» · {pollError || statusText(job)}</span>
+              <span>«{job.title}» · {jobStatus}</span>
               {retryStatus}
               {fileLink}
-              {isJobActive && <button type="button" className="btn btn-cancel" onClick={handleCancel}>Cancelar</button>}
+              {cancelButton}
             </div>
           )}
 
@@ -373,6 +404,7 @@ function App() {
                       <div
                         className={`progress-bar ${job.progressKnown ? '' : 'progress-bar-indeterminate'}`}
                         role="progressbar"
+                        aria-label="Progreso de descarga"
                         aria-valuemin={0}
                         aria-valuemax={100}
                         aria-valuenow={job.progressKnown ? Math.round(job.progress) : undefined}
@@ -381,12 +413,10 @@ function App() {
                       </div>
                     )}
                     <div className="download-status-row">
-                      <span>{pollError || statusText(job)}</span>
+                      <span>{jobStatus}</span>
                       {retryStatus}
                       {fileLink}
-                      {isJobActive && job.id && (
-                        <button type="button" className="btn btn-cancel" onClick={handleCancel}>Cancelar</button>
-                      )}
+                      {cancelButton}
                     </div>
                   </div>
                 )}
