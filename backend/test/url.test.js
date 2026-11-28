@@ -11,6 +11,8 @@ test('acepta URLs de sitios soportados y normaliza', () => {
     assert.equal(validateUserUrl('https://vm.tiktok.com/ZM123/').site, 'tiktok');
     assert.equal(validateUserUrl('https://tv.fakings.com/video/x').site, 'fakings');
     assert.equal(validateUserUrl('https://kick.com/video/1').site, 'kick');
+    assert.equal(validateUserUrl('https://www.pornhub.com/view_video.php?viewkey=abc123').site, 'pornhub');
+    assert.equal(validateUserUrl('https://www.xnxx.com/video-abc123').site, 'xnxx');
 });
 
 test('rechaza inyección de argumentos de yt-dlp', () => {
@@ -36,6 +38,8 @@ test('no se deja engañar por el nombre del sitio dentro de la URL (SSRF)', () =
         'http://127.0.0.1/?u=youtube.com',
         'http://[::1]/youtube.com',
         'https://fakings.com.attacker.net/',
+        'https://pornhub.com.example.net/view_video.php?viewkey=abc123',
+        'https://notxnxx.com/video-abc123',
     ];
     for (const url of tricks) {
         assert.throws(() => validateUserUrl(url), { code: 'UNSUPPORTED_SITE' }, url);

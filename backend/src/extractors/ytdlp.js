@@ -77,7 +77,9 @@ async function infoFromRaw(raw, { signal } = {}) {
     const formatsToMeasure = sourceFormats.filter(format => {
         if (!format.url || !hasVideo(format)) return false;
         const hls = /^m3u8(?:_native)?$/.test(format.protocol || '');
-        return (hls && verifyHlsDimensions) || (!dimensions(format).shortSide && (hls || isDirectHttp(format)));
+        const { width, shortSide } = dimensions(format);
+        const verifyDirectWidth = raw.extractor_key === 'PornHub' && !width && isDirectHttp(format);
+        return (hls && verifyHlsDimensions) || verifyDirectWidth || (!shortSide && (hls || isDirectHttp(format)));
     });
     const measured = await Promise.all(formatsToMeasure.slice(0, 3).map(async format => {
         const hls = !isDirectHttp(format);

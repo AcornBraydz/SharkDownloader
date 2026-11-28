@@ -24,6 +24,8 @@ const SITES = [
     { id: 'vimeo', hosts: ['vimeo.com'] },
     { id: 'dailymotion', hosts: ['dailymotion.com', 'dai.ly'] },
     { id: 'fakings', hosts: ['tv.fakings.com'] },
+    { id: 'pornhub', hosts: ['pornhub.com'] },
+    { id: 'xnxx', hosts: ['xnxx.com'] },
 ];
 
 const MAX_URL_LENGTH = 2048;
