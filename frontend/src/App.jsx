@@ -10,7 +10,8 @@ async function api(path, options = {}) {
   let response;
   try {
     response = await fetch(path, options);
-  } catch {
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
     throw new Error('No se pudo conectar con el servidor. ¿Sigue abierta la ventana de SharkDownloader?');
   }
   const isJson = (response.headers.get('content-type') || '').includes('application/json');
@@ -40,7 +41,7 @@ function statusText(job) {
     case 'merging':
       return 'Uniendo video y audio...';
     case 'completed':
-      return 'Listo. Tu descarga empezó.';
+      return 'Archivo listo para guardar.';
     case 'canceled':
       return 'Descarga cancelada.';
     case 'error':
@@ -56,22 +57,29 @@ function App() {
   const [loadingInfo, setLoadingInfo] = useState(false);
   const [error, setError] = useState(null);
   const [job, setJob] = useState(null); // { id, infoId, formatId, title, status, progress, ... }
+  const [creatingJob, setCreatingJob] = useState(false);
+  const [pollError, setPollError] = useState(null);
   const [showPreview, setShowPreview] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [thumbFailed, setThumbFailed] = useState(false);
 
   const pollTimer = useRef(null);
+  const pollRequest = useRef(null);
   const infoRequest = useRef(null);
+  const createRequest = useRef(null);
 
   const stopPolling = useCallback(() => {
     clearTimeout(pollTimer.current);
     pollTimer.current = null;
+    pollRequest.current?.abort();
+    pollRequest.current = null;
   }, []);
 
   // Limpiar temporizadores y peticiones al desmontar
   useEffect(() => () => {
     stopPolling();
     infoRequest.current?.abort();
+    createRequest.current?.abort();
   }, [stopPolling]);
 
   const isJobActive = job && !FINAL_STATES.includes(job.status);
@@ -94,9 +102,7 @@ function App() {
 
     try {
       const data = await api(`/api/info?url=${encodeURIComponent(target)}`, { signal: controller.signal });
-      // Se guarda la URL que se analizó: si el usuario edita el campo después,
-      // la descarga sigue siendo del video que está viendo.
-      setVideoInfo({ ...data, analyzedUrl: target });
+      if (infoRequest.current === controller) setVideoInfo(data);
     } catch (err) {
       if (err.name !== 'AbortError') setError(err.message);
     } finally {
@@ -108,9 +114,14 @@ function App() {
   };
 
   const pollJob = useCallback((jobId) => {
+    stopPolling();
+    setPollError(null);
+    const controller = new AbortController();
+    pollRequest.current = controller;
     const tick = async () => {
       try {
-        const status = await api(`/api/jobs/${jobId}`);
+        const status = await api(`/api/jobs/${jobId}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
         setJob((prev) => (prev && prev.id === jobId ? { ...prev, ...status } : prev));
 
         if (status.status === 'completed') {
@@ -129,35 +140,49 @@ function App() {
           return;
         }
       } catch (err) {
+        if (controller.signal.aborted) return;
         stopPolling();
-        setJob((prev) => (prev && prev.id === jobId
-          ? { ...prev, status: 'error', error: { message: err.message } }
-          : prev));
+        if (err.code === 'JOB_NOT_FOUND') {
+          setJob((prev) => (prev && prev.id === jobId
+            ? { ...prev, status: 'error', error: { message: err.message } }
+            : prev));
+        } else {
+          setPollError(err.message);
+        }
         return;
       }
       pollTimer.current = setTimeout(tick, POLL_INTERVAL_MS);
     };
-    stopPolling();
     pollTimer.current = setTimeout(tick, 300);
   }, [stopPolling]);
 
   const handleDownload = async (format) => {
-    if (!videoInfo || isJobActive) return;
+    if (!videoInfo || isJobActive || createRequest.current) return;
+    const controller = new AbortController();
+    createRequest.current = controller;
+    setCreatingJob(true);
     try {
       const created = await api('/api/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({ infoId: videoInfo.infoId, formatId: format.id }),
       });
       setJob({ ...created, infoId: videoInfo.infoId, formatId: format.id, title: videoInfo.title });
       pollJob(created.id);
     } catch (err) {
+      if (controller.signal.aborted) return;
       if (err.code === 'INFO_EXPIRED') {
-        setVideoInfo(null);
+        setVideoInfo((current) => current?.infoId === videoInfo.infoId ? null : current);
         setError(err.message);
         return;
       }
       setJob({ id: null, infoId: videoInfo.infoId, formatId: format.id, status: 'error', error: { message: err.message } });
+    } finally {
+      if (createRequest.current === controller) {
+        createRequest.current = null;
+        if (!controller.signal.aborted) setCreatingJob(false);
+      }
     }
   };
 
@@ -167,10 +192,18 @@ function App() {
       await api(`/api/jobs/${job.id}`, { method: 'DELETE' });
     } catch {
       // Si ya terminó o expiró, el siguiente sondeo lo reflejará
+    } finally {
+      if (pollError) pollJob(job.id);
     }
   };
 
   const jobForThisVideo = job && videoInfo && job.infoId === videoInfo.infoId;
+  const fileLink = job?.status === 'completed' && (
+    <a className="btn btn-download-small" href={`/api/jobs/${job.id}/file`} download>Guardar archivo</a>
+  );
+  const retryStatus = pollError && job?.id && isJobActive && (
+    <button type="button" className="btn btn-cancel" onClick={() => pollJob(job.id)}>Consultar estado</button>
+  );
 
   return (
     <>
@@ -219,10 +252,12 @@ function App() {
 
           {error && <div className="error-msg" role="alert">{error}</div>}
 
-          {job && !jobForThisVideo && isJobActive && (
+          {job && !jobForThisVideo && (isJobActive || fileLink) && (
             <div className="notice" role="status">
-              <span>Descargando «{job.title}»: {statusText(job)}</span>
-              <button type="button" className="btn btn-cancel" onClick={handleCancel}>Cancelar</button>
+              <span>«{job.title}» · {pollError || statusText(job)}</span>
+              {retryStatus}
+              {fileLink}
+              {isJobActive && <button type="button" className="btn btn-cancel" onClick={handleCancel}>Cancelar</button>}
             </div>
           )}
 
@@ -307,7 +342,7 @@ function App() {
                             type="button"
                             className="btn btn-download-small"
                             onClick={() => handleDownload(format)}
-                            disabled={Boolean(isJobActive)}
+                            disabled={creatingJob || Boolean(isJobActive)}
                           >
                             {busy ? (
                               <>
@@ -346,7 +381,9 @@ function App() {
                       </div>
                     )}
                     <div className="download-status-row">
-                      <span>{statusText(job)}</span>
+                      <span>{pollError || statusText(job)}</span>
+                      {retryStatus}
+                      {fileLink}
                       {isJobActive && job.id && (
                         <button type="button" className="btn btn-cancel" onClick={handleCancel}>Cancelar</button>
                       )}
