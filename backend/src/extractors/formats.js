@@ -1,0 +1,188 @@
+'use strict';
+
+/**
+ * Convierte la lista de formatos de yt-dlp en las opciones que ve el usuario.
+ *
+ * Reglas:
+ *  - La calidad sale solo de width/height reales. Si no se conocen, se dice
+ *    "Calidad original" en vez de inventar una resolución.
+ *  - En videos verticales (1080x1920) la calidad es el lado corto: 1080p.
+ *  - Por cada calidad se elige el formato más compatible (H.264 primero) y,
+ *    a igual codec, el de mayor bitrate.
+ *  - Los tamaños estimados se marcan como aproximados.
+ */
+
+const QUALITY_LADDER = [
+    [4320, '8K (4320p)'],
+    [2160, '4K (2160p)'],
+    [1440, '2K (1440p)'],
+    [1080, 'Full HD (1080p)'],
+    [720, 'HD (720p)'],
+    [480, 'SD (480p)'],
+    [360, '360p'],
+    [240, '240p'],
+    [144, '144p'],
+];
+
+const UNKNOWN_QUALITY = 'Calidad original';
+
+function qualityLabel(shortSide) {
+    if (!shortSide || !Number.isFinite(shortSide) || shortSide <= 0) return UNKNOWN_QUALITY;
+    for (const [standard, label] of QUALITY_LADDER) {
+        // 10% de tolerancia: 1072p o 1080x1350 siguen siendo "1080p"
+        if (shortSide >= standard * 0.9) return label;
+    }
+    return `${Math.round(shortSide)}p`;
+}
+
+function dimensions(f) {
+    let width = Number(f.width) || 0;
+    let height = Number(f.height) || 0;
+    if ((!width || !height) && typeof f.resolution === 'string') {
+        const m = f.resolution.match(/^(\d{2,5})x(\d{2,5})$/);
+        if (m) {
+            width = width || Number(m[1]);
+            height = height || Number(m[2]);
+        }
+    }
+    const shortSide = width && height ? Math.min(width, height) : height || 0;
+    return { width, height, shortSide };
+}
+
+function hasVideo(f) {
+    if (f.vcodec === 'none') return false;
+    if (f.ext === 'mhtml' || f.protocol === 'mhtml') return false;
+    if (/storyboard/i.test(f.format_note || '')) return false;
+    if (f.vcodec) return true;
+    // vcodec desconocido: aceptarlo solo si parece video
+    return Boolean(f.height || f.width || ['mp4', 'webm', 'mov', 'mkv', 'flv'].includes(f.ext));
+}
+
+function isAudioOnly(f) {
+    return f.vcodec === 'none' && f.acodec && f.acodec !== 'none';
+}
+
+function codecScore(vcodec = '') {
+    const c = vcodec.toLowerCase();
+    if (c.startsWith('avc') || c.startsWith('h264')) return 3;
+    if (!c) return 2;
+    if (c.startsWith('vp9') || c.startsWith('vp09') || c.startsWith('hev') || c.startsWith('hvc') || c.startsWith('h265')) return 2;
+    if (c.startsWith('av01')) return 1;
+    return 2;
+}
+
+/** Tamaño en bytes y si es estimado. */
+function sizeOf(f, duration, { videoOnly = false } = {}) {
+    if (f.filesize) return { bytes: f.filesize, approx: false };
+    if (f.filesize_approx) return { bytes: f.filesize_approx, approx: true };
+    const kbps = videoOnly ? (f.vbr || f.tbr) : (f.tbr || ((f.vbr || 0) + (f.abr || 0)) || f.abr);
+    if (kbps && duration) return { bytes: Math.round((kbps * 1000 / 8) * duration), approx: true };
+    return { bytes: null, approx: true };
+}
+
+function bestAudioOf(list) {
+    const audios = list.filter(isAudioOnly);
+    if (!audios.length) return null;
+    const isDrc = f => /drc/i.test(`${f.format_id} ${f.format_note || ''}`);
+    return audios.sort((a, b) => {
+        const m4a = (b.ext === 'm4a') - (a.ext === 'm4a');
+        if (m4a) return m4a;
+        const drc = isDrc(a) - isDrc(b); // audio sin compresión de rango dinámico primero
+        if (drc) return drc;
+        return (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0);
+    })[0];
+}
+
+function isDirectHttp(f) {
+    return Boolean(f.url) && /^https?$/.test(f.protocol || 'https') && /^https?:\/\//.test(f.url);
+}
+
+/**
+ * @returns {Array<{id, selector, label, height, ext, filesize, filesizeApprox, hasAudio, url, headers}>}
+ */
+function buildFormats(info) {
+    const duration = Number(info.duration) || 0;
+    const list = Array.isArray(info.formats) && info.formats.length ? info.formats : [info];
+
+    const audio = bestAudioOf(list);
+    const audioSize = audio ? sizeOf(audio, duration) : { bytes: 0, approx: true };
+
+    const candidates = list.filter(hasVideo).map(f => {
+        const { shortSide } = dimensions(f);
+        const needsMerge = f.acodec === 'none';
+        const video = sizeOf(f, duration, { videoOnly: needsMerge });
+        let filesize = video.bytes;
+        let filesizeApprox = video.approx;
+        if (needsMerge && filesize !== null) {
+            filesize += audioSize.bytes || 0;
+            filesizeApprox = filesizeApprox || audioSize.approx || !audio;
+        }
+        return {
+            id: String(f.format_id ?? 'best'),
+            selector: needsMerge
+                ? `${f.format_id}+bestaudio[ext=m4a]/${f.format_id}+bestaudio`
+                : String(f.format_id ?? 'best'),
+            label: qualityLabel(shortSide),
+            height: shortSide || null,
+            ext: needsMerge ? 'mp4' : (f.ext || 'mp4'),
+            filesize,
+            filesizeApprox,
+            hasAudio: !needsMerge,
+            codec: codecScore(f.vcodec),
+            // HTTP directo descarga más rápido que HLS y suele traer tamaño exacto
+            direct: /^https?$/.test(f.protocol || 'https') ? 1 : 0,
+            bitrate: f.tbr || f.vbr || 0,
+            url: isDirectHttp(f) ? f.url : null,
+            headers: f.http_headers || {},
+        };
+    });
+
+    // Mejor formato por cada etiqueta de calidad: codec compatible, luego
+    // HTTP directo, luego mayor bitrate.
+    const better = (a, b) =>
+        a.codec !== b.codec ? a.codec > b.codec
+            : a.direct !== b.direct ? a.direct > b.direct
+                : a.bitrate > b.bitrate;
+    const byLabel = new Map();
+    for (const c of candidates) {
+        const current = byLabel.get(c.label);
+        if (!current || better(c, current)) byLabel.set(c.label, c);
+    }
+
+    return [...byLabel.values()]
+        .sort((a, b) => (b.height || 0) - (a.height || 0))
+        .map(({ codec, direct, bitrate, ...rest }) => rest);
+}
+
+/**
+ * Formato para la vista previa: un MP4 con audio y video en un solo archivo,
+ * servido por HTTP directo (no HLS/DASH), lo más cerca posible de 480p.
+ */
+function pickPreviewFormat(info) {
+    const list = Array.isArray(info.formats) && info.formats.length ? info.formats : [info];
+    const progressive = list.filter(f =>
+        hasVideo(f) &&
+        f.acodec !== 'none' &&
+        (f.ext === 'mp4' || !f.ext) &&
+        isDirectHttp(f)
+    );
+    if (!progressive.length) return null;
+    const score = f => Math.abs((dimensions(f).shortSide || 480) - 480);
+    const best = progressive.sort((a, b) => score(a) - score(b))[0];
+    return { url: best.url, headers: best.http_headers || {} };
+}
+
+/** Formato público (sin URLs internas) para enviar al navegador. */
+function toPublicFormat(f) {
+    return {
+        id: f.id,
+        label: f.label,
+        height: f.height,
+        ext: f.ext,
+        filesize: f.filesize,
+        filesizeApprox: f.filesizeApprox,
+        note: f.note || null,
+    };
+}
+
+module.exports = { qualityLabel, buildFormats, pickPreviewFormat, toPublicFormat, UNKNOWN_QUALITY };

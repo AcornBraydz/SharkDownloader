@@ -7,7 +7,9 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:3001',
+        // 127.0.0.1 y no "localhost": el backend solo escucha en IPv4 local y
+        // Node puede resolver "localhost" como ::1 (IPv6).
+        target: 'http://127.0.0.1:3001',
         changeOrigin: true
       }
     }

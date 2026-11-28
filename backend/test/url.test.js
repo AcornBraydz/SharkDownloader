@@ -1,0 +1,66 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { validateUserUrl, isPrivateAddress, detectSite, safeFetch } = require('../src/security/url');
+
+test('acepta URLs de sitios soportados y normaliza', () => {
+    const r = validateUserUrl('  https://www.youtube.com/watch?v=abc  ');
+    assert.equal(r.site, 'youtube');
+    assert.equal(r.href, 'https://www.youtube.com/watch?v=abc');
+    assert.equal(validateUserUrl('https://vm.tiktok.com/ZM123/').site, 'tiktok');
+    assert.equal(validateUserUrl('https://tv.fakings.com/video/x').site, 'fakings');
+    assert.equal(validateUserUrl('https://kick.com/video/1').site, 'kick');
+});
+
+test('rechaza inyección de argumentos de yt-dlp', () => {
+    for (const bad of ['--exec=calc.exe', '-o C:\\x', '--config-locations=\\\\host\\share\\x.conf', '--batch-file=C:\\a']) {
+        assert.throws(() => validateUserUrl(bad), { code: 'INVALID_URL' }, bad);
+    }
+});
+
+test('rechaza protocolos y URLs inválidas', () => {
+    for (const bad of ['file:///C:/Windows/win.ini', 'ftp://youtube.com/x', 'javascript:alert(1)', '', 'no es una url', 'https://user:pass@youtube.com/']) {
+        assert.throws(() => validateUserUrl(bad), err => ['INVALID_URL'].includes(err.code), bad);
+    }
+    assert.throws(() => validateUserUrl(42), { code: 'INVALID_URL' });
+    assert.throws(() => validateUserUrl(`https://youtube.com/${'a'.repeat(3000)}`), { code: 'INVALID_URL' });
+});
+
+test('no se deja engañar por el nombre del sitio dentro de la URL (SSRF)', () => {
+    const tricks = [
+        'http://192.168.1.1/admin?x=tv.fakings.com',
+        'http://localhost:8080/tiktok.com',
+        'https://tiktok.com.evil.example/video',
+        'https://eviltiktok.com/video',
+        'http://127.0.0.1/?u=youtube.com',
+        'http://[::1]/youtube.com',
+        'https://fakings.com.attacker.net/',
+    ];
+    for (const url of tricks) {
+        assert.throws(() => validateUserUrl(url), { code: 'UNSUPPORTED_SITE' }, url);
+    }
+});
+
+test('detectSite usa coincidencia exacta o de subdominio', () => {
+    assert.equal(detectSite('m.youtube.com'), 'youtube');
+    assert.equal(detectSite('youtube.com.'), 'youtube');
+    assert.equal(detectSite('notyoutube.com'), null);
+    assert.equal(detectSite('www.tiktok.com'), 'tiktok');
+});
+
+test('isPrivateAddress detecta rangos internos, incluidos IPv4 mapeados en IPv6', () => {
+    for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.0.10', '169.254.169.254', '0.0.0.0', '100.64.0.1', '::1', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:c0a8:101']) {
+        assert.equal(isPrivateAddress(ip), true, ip);
+    }
+    for (const ip of ['8.8.8.8', '142.250.72.14', '2606:4700:4700::1111']) {
+        assert.equal(isPrivateAddress(ip), false, ip);
+    }
+});
+
+test('safeFetch bloquea direcciones privadas antes de conectar', async () => {
+    await assert.rejects(safeFetch('http://127.0.0.1:1/'), { code: 'BLOCKED_ADDRESS' });
+    await assert.rejects(safeFetch('http://localhost/'), { code: 'BLOCKED_ADDRESS' });
+    await assert.rejects(safeFetch('http://[::ffff:7f00:1]/'), { code: 'BLOCKED_ADDRESS' });
+    await assert.rejects(safeFetch('file:///etc/passwd'), { code: 'INVALID_URL' });
+});

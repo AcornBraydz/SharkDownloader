@@ -1,0 +1,216 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
+const ytDlp = require('yt-dlp-exec');
+const ffmpegPath = require('ffmpeg-static');
+const config = require('../config');
+const logger = require('../logger');
+const { appError, fromYtDlpError } = require('../errors');
+const { track, killTree } = require('../utils/process');
+const { filesForJob } = require('../utils/files');
+const { buildFormats, pickPreviewFormat } = require('./formats');
+
+const BINARY_PATH = require('yt-dlp-exec/src/constants').YOUTUBE_DL_PATH;
+
+/**
+ * Opciones comunes:
+ *  - ignoreConfig: no carga archivos de configuración del sistema/usuario.
+ *  - useExtractors "default,-generic": sin extractor genérico, yt-dlp solo
+ *    descarga de sitios que conoce (evita que se use para leer URLs internas).
+ *  - Sin noCheckCertificate: la verificación TLS queda activa.
+ */
+const BASE_FLAGS = {
+    ignoreConfig: true,
+    noWarnings: true,
+    noPlaylist: true,
+    useExtractors: 'default,-generic',
+};
+
+const EXEC_OPTIONS = { windowsHide: true };
+
+/** Ejecuta yt-dlp con un tiempo máximo y matando todo el árbol de procesos. */
+function runWithTimeout(child, timeoutMs, signal) {
+    track(child);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        killTree(child);
+    }, timeoutMs);
+    const onAbort = () => killTree(child);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    return child
+        .catch(err => {
+            if (timedOut) err.timedOut = true;
+            if (signal && signal.aborted) err.isCanceled = true;
+            throw err;
+        })
+        .finally(() => {
+            clearTimeout(timer);
+            if (signal) signal.removeEventListener('abort', onAbort);
+        });
+}
+
+async function getRawInfo(url, { signal } = {}) {
+    const child = ytDlp.exec(url, { ...BASE_FLAGS, dumpSingleJson: true }, EXEC_OPTIONS);
+    try {
+        const { stdout } = await runWithTimeout(child, config.infoTimeoutMs, signal);
+        return JSON.parse(stdout);
+    } catch (err) {
+        throw fromYtDlpError(err);
+    }
+}
+
+async function getInfo(url, opts) {
+    return infoFromRaw(await getRawInfo(url, opts));
+}
+
+function infoFromRaw(raw) {
+    const formats = buildFormats(raw);
+    if (!formats.length) throw appError('NO_VIDEO', 422);
+    return {
+        title: raw.title || 'Video',
+        thumbnail: pickThumbnail(raw),
+        duration: Number(raw.duration) || 0,
+        formats,
+        preview: pickPreviewFormat(raw),
+    };
+}
+
+function pickThumbnail(raw) {
+    if (raw.thumbnail) return raw.thumbnail;
+    if (Array.isArray(raw.thumbnails) && raw.thumbnails.length) {
+        return raw.thumbnails[raw.thumbnails.length - 1].url || '';
+    }
+    return '';
+}
+
+/**
+ * Descarga con yt-dlp a `<tempDir>/<jobId>.<ext>` y devuelve la ruta final.
+ */
+async function download({ url, selector, jobId, signal, onProgress }) {
+    const outputTemplate = path.join(config.tempDir, `${jobId}.%(ext)s`);
+    const isMerging = selector.includes('+');
+
+    const child = ytDlp.exec(url, {
+        ...BASE_FLAGS,
+        format: selector,
+        output: outputTemplate,
+        ffmpegLocation: ffmpegPath,
+        mergeOutputFormat: 'mp4',
+        maxFilesize: String(config.maxFileSizeBytes),
+        newline: true,
+        noMtime: true,
+    }, EXEC_OPTIONS);
+
+    let downloadIndex = 0;
+    let tooLarge = false;
+    let buffer = '';
+    child.stdout.on('data', chunk => {
+        buffer += chunk.toString();
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop();
+        for (const line of lines) {
+            if (line.includes('Destination:')) downloadIndex++;
+            if (/File is larger than max-filesize/i.test(line)) tooLarge = true;
+            const m = line.match(/\[download\]\s+([\d.]+)%/);
+            if (m) {
+                const raw = Math.min(100, parseFloat(m[1]));
+                let progress = raw;
+                if (isMerging) progress = downloadIndex <= 1 ? raw * 0.85 : 85 + raw * 0.15;
+                onProgress({ status: 'downloading', progress, progressKnown: true });
+            }
+            if (line.startsWith('[Merger]') || line.startsWith('[VideoConvertor]') || line.startsWith('[FixupM3u8]')) {
+                onProgress({ status: 'merging', progress: 100, progressKnown: true });
+            }
+        }
+    });
+
+    try {
+        await runWithTimeout(child, config.jobTimeoutMs, signal);
+    } catch (err) {
+        const text = `${err.stderr || ''} ${err.message || ''}`;
+        if (!err.isCanceled && !err.timedOut && text.includes('WinError 32')) {
+            const rescued = await rescueLockedMerge(jobId);
+            if (rescued) return rescued;
+        }
+        throw fromYtDlpError(err, 'DOWNLOAD_FAILED');
+    }
+
+    if (tooLarge) throw appError('TOO_LARGE', 413);
+
+    const finalFile = findFinalFile(jobId);
+    if (!finalFile) throw appError('DOWNLOAD_FAILED', 500, new Error('yt-dlp terminó pero no se encontró el archivo'));
+    return finalFile;
+}
+
+const PARTIAL_FILE = /\.(part|ytdl|temp\.\w+|part-Frag\d+)$|\.f\d+[\w-]*\.\w+$/i;
+
+function findFinalFile(jobId) {
+    const files = filesForJob(config.tempDir, jobId).filter(f => !PARTIAL_FILE.test(path.basename(f)));
+    if (!files.length) return null;
+    return files
+        .map(f => ({ f, size: safeSize(f) }))
+        .sort((a, b) => b.size - a.size)[0].f;
+}
+
+function safeSize(file) {
+    try {
+        return fs.statSync(file).size;
+    } catch {
+        return 0;
+    }
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/**
+ * En Windows el antivirus a veces bloquea el archivo justo cuando yt-dlp
+ * renombra el resultado de la fusión (WinError 32). ffmpeg ya terminó, así que
+ * se reintenta el renombrado y se valida el archivo antes de entregarlo.
+ */
+async function rescueLockedMerge(jobId) {
+    const tempMerged = path.join(config.tempDir, `${jobId}.temp.mp4`);
+    const finalPath = path.join(config.tempDir, `${jobId}.mp4`);
+    if (!fs.existsSync(tempMerged)) return null;
+
+    logger.warn(`[Job ${jobId}] WinError 32: reintentando renombrar el archivo fusionado`);
+    for (let attempt = 0; attempt < 5; attempt++) {
+        await sleep(1000 * (attempt + 1));
+        try {
+            fs.renameSync(tempMerged, finalPath);
+            break;
+        } catch {
+            // Sigue bloqueado; reintentar
+        }
+    }
+    if (!fs.existsSync(finalPath)) return null;
+    const valid = await isValidMedia(finalPath);
+    if (!valid) {
+        logger.warn(`[Job ${jobId}] El archivo rescatado está dañado; se descarta`);
+        return null;
+    }
+    return finalPath;
+}
+
+/** Comprueba que ffmpeg puede leer el contenedor completo sin errores. */
+function isValidMedia(file) {
+    return new Promise(resolve => {
+        execFile(ffmpegPath, ['-v', 'error', '-i', file, '-map', '0', '-c', 'copy', '-f', 'null', '-'],
+            { windowsHide: true, timeout: 120000 },
+            (err, _stdout, stderr) => resolve(!err && !String(stderr).trim()));
+    });
+}
+
+/** Versión instalada de yt-dlp (formato AAAA.MM.DD). */
+function getVersion() {
+    return new Promise(resolve => {
+        execFile(BINARY_PATH, ['--version'], { windowsHide: true, timeout: 15000 }, (err, stdout) => {
+            resolve(err ? null : String(stdout).trim());
+        });
+    });
+}
+
+module.exports = { getInfo, getRawInfo, infoFromRaw, download, getVersion, isValidMedia, BINARY_PATH, BASE_FLAGS };

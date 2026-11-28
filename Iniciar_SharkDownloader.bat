@@ -1,26 +1,30 @@
 @echo off
-title Shark Downloader - Centro de Control
+setlocal
+title Shark Downloader - Uso local
 color 0B
+cd /d "%~dp0"
 
 echo ===================================================
-echo       SHARK DOWNLOADER (Local y Publico)
+echo       SHARK DOWNLOADER (solo en esta computadora)
 echo ===================================================
 echo.
-cd backend
 
-echo 1. Abriendo tu navegador...
-start http://localhost:3001
+call "%~dp0scripts\preparar.bat"
+if errorlevel 1 goto :fin
 
-echo.
-echo 2. Encendiendo el motor interno y enlace publico...
 echo.
 echo ===================================================
-echo [!] IMPORTANTE: Para salir y limpiar todo
-echo     correctamente, NO CIERRES la ventana de golpe.
-echo     Presiona Ctrl + C en esta ventana y luego 'S'
-echo     para confirmar.
+echo  Para cerrar: presiona Ctrl + C en esta ventana y
+echo  luego S para confirmar. Asi se limpian los
+echo  archivos temporales correctamente.
 echo ===================================================
 echo.
 
 set NODE_ENV=production
+set OPEN_BROWSER=1
+cd backend
 node server.js
+
+:fin
+echo.
+pause

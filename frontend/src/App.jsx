@@ -1,107 +1,184 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import sharkLogo from './assets/Tiburon.svg';
 import './index.css';
+
+const POLL_INTERVAL_MS = 1500;
+const FINAL_STATES = ['completed', 'error', 'canceled'];
+
+/** Llama al API y convierte las respuestas de error en mensajes legibles. */
+async function api(path, options = {}) {
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {
+    throw new Error('No se pudo conectar con el servidor. ¿Sigue abierta la ventana de SharkDownloader?');
+  }
+  const isJson = (response.headers.get('content-type') || '').includes('application/json');
+  const body = isJson ? await response.json() : null;
+  if (!response.ok) {
+    const err = new Error(body?.error || `Error del servidor (${response.status}).`);
+    err.code = body?.code;
+    throw err;
+  }
+  return body;
+}
+
+function formatSize(bytes, approx) {
+  if (!bytes) return 'Tamaño desconocido';
+  const mb = bytes / 1024 / 1024;
+  const text = mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+  return approx ? `~${text}` : text;
+}
+
+function statusText(job) {
+  if (!job) return '';
+  switch (job.status) {
+    case 'pending':
+      return job.queuePosition > 1 ? `En cola (posición ${job.queuePosition})` : 'En cola...';
+    case 'downloading':
+      return job.progressKnown ? `Descargando ${Math.round(job.progress)}%` : 'Descargando...';
+    case 'merging':
+      return 'Uniendo video y audio...';
+    case 'completed':
+      return 'Listo. Tu descarga empezó.';
+    case 'canceled':
+      return 'Descarga cancelada.';
+    case 'error':
+      return job.error?.message || 'La descarga falló.';
+    default:
+      return '';
+  }
+}
 
 function App() {
   const [url, setUrl] = useState('');
   const [videoInfo, setVideoInfo] = useState(null);
   const [loadingInfo, setLoadingInfo] = useState(false);
   const [error, setError] = useState(null);
-  const [downloadingFormatId, setDownloadingFormatId] = useState(null);
-  const [downloadProgress, setDownloadProgress] = useState(0);
-  const [downloadStatus, setDownloadStatus] = useState('');
+  const [job, setJob] = useState(null); // { id, infoId, formatId, title, status, progress, ... }
   const [showPreview, setShowPreview] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [thumbFailed, setThumbFailed] = useState(false);
+
+  const pollTimer = useRef(null);
+  const infoRequest = useRef(null);
+
+  const stopPolling = useCallback(() => {
+    clearTimeout(pollTimer.current);
+    pollTimer.current = null;
+  }, []);
+
+  // Limpiar temporizadores y peticiones al desmontar
+  useEffect(() => () => {
+    stopPolling();
+    infoRequest.current?.abort();
+  }, [stopPolling]);
+
+  const isJobActive = job && !FINAL_STATES.includes(job.status);
 
   const handleSearch = async (e) => {
     e.preventDefault();
-    if (!url.trim()) return;
+    const target = url.trim();
+    if (!target) return;
+
+    infoRequest.current?.abort();
+    const controller = new AbortController();
+    infoRequest.current = controller;
 
     setLoadingInfo(true);
     setError(null);
     setVideoInfo(null);
     setShowPreview(false);
+    setPreviewFailed(false);
+    setThumbFailed(false);
 
     try {
-      const response = await fetch(`/api/info?url=${encodeURIComponent(url)}`);
-      if (!response.ok) {
-        throw new Error('No se pudo obtener la información del video.');
-      }
-      const data = await response.json();
-      setVideoInfo(data);
+      const data = await api(`/api/info?url=${encodeURIComponent(target)}`, { signal: controller.signal });
+      // Se guarda la URL que se analizó: si el usuario edita el campo después,
+      // la descarga sigue siendo del video que está viendo.
+      setVideoInfo({ ...data, analyzedUrl: target });
     } catch (err) {
-      setError(err.message || 'Error al conectar con el servidor.');
+      if (err.name !== 'AbortError') setError(err.message);
     } finally {
-      setLoadingInfo(false);
+      if (infoRequest.current === controller) {
+        infoRequest.current = null;
+        setLoadingInfo(false);
+      }
     }
   };
 
-  const handleDownload = async (formatId) => {
-    try {
-      setDownloadingFormatId(formatId);
-      setDownloadProgress(0);
-      setDownloadStatus('pending');
-      
-      const res = await fetch(`/api/download?url=${encodeURIComponent(url)}&format=${encodeURIComponent(formatId)}&title=${encodeURIComponent(videoInfo.title)}`);
-      if (!res.ok) throw new Error("Fallo al iniciar descarga");
-      
-      const data = await res.json();
-      const jobId = data.jobId;
-      
-      const checkInterval = setInterval(async () => {
-        try {
-          const statusRes = await fetch(`/api/status/${jobId}`);
-          if (!statusRes.ok) throw new Error("Error comprobando estado");
-          
-          const statusData = await statusRes.json();
-          setDownloadStatus(statusData.status);
-          setDownloadProgress(statusData.progress);
-          
-          if (statusData.status === 'completed') {
-            clearInterval(checkInterval);
-            setDownloadingFormatId(null);
-            
-            // Forzar descarga nativa
-            const a = document.createElement('a');
-            a.style.display = 'none';
-            a.href = `/api/file/${jobId}`;
-            a.download = ''; 
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            
-          } else if (statusData.status === 'error') {
-            clearInterval(checkInterval);
-            setDownloadingFormatId(null);
-            alert("Error en el servidor al descargar: " + (statusData.error || "Desconocido"));
-          }
-        } catch (e) {
-            console.error(e);
-            clearInterval(checkInterval);
-            setDownloadingFormatId(null);
-            alert("Perdimos la conexión con el servidor mientras se descargaba.");
+  const pollJob = useCallback((jobId) => {
+    const tick = async () => {
+      try {
+        const status = await api(`/api/jobs/${jobId}`);
+        setJob((prev) => (prev && prev.id === jobId ? { ...prev, ...status } : prev));
+
+        if (status.status === 'completed') {
+          stopPolling();
+          const a = document.createElement('a');
+          a.href = `/api/jobs/${jobId}/file`;
+          a.download = '';
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          return;
         }
-      }, 2000); // Polling cada 2 segundos
+        if (FINAL_STATES.includes(status.status)) {
+          stopPolling();
+          return;
+        }
+      } catch (err) {
+        stopPolling();
+        setJob((prev) => (prev && prev.id === jobId
+          ? { ...prev, status: 'error', error: { message: err.message } }
+          : prev));
+        return;
+      }
+      pollTimer.current = setTimeout(tick, POLL_INTERVAL_MS);
+    };
+    stopPolling();
+    pollTimer.current = setTimeout(tick, 300);
+  }, [stopPolling]);
 
+  const handleDownload = async (format) => {
+    if (!videoInfo || isJobActive) return;
+    try {
+      const created = await api('/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ infoId: videoInfo.infoId, formatId: format.id }),
+      });
+      setJob({ ...created, infoId: videoInfo.infoId, formatId: format.id, title: videoInfo.title });
+      pollJob(created.id);
     } catch (err) {
-      console.error("Error al iniciar la descarga:", err);
-      alert("Hubo un error al iniciar la descarga.");
-      setDownloadingFormatId(null);
+      if (err.code === 'INFO_EXPIRED') {
+        setVideoInfo(null);
+        setError(err.message);
+        return;
+      }
+      setJob({ id: null, infoId: videoInfo.infoId, formatId: format.id, status: 'error', error: { message: err.message } });
     }
   };
 
-  const formatSize = (bytes) => {
-    if (!bytes) return 'Desconocido';
-    return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+  const handleCancel = async () => {
+    if (!job?.id) return;
+    try {
+      await api(`/api/jobs/${job.id}`, { method: 'DELETE' });
+    } catch {
+      // Si ya terminó o expiró, el siguiente sondeo lo reflejará
+    }
   };
+
+  const jobForThisVideo = job && videoInfo && job.infoId === videoInfo.infoId;
 
   return (
     <>
       <div className="accent-footer" />
-      
-      <div className="app-container">
-        {/* Shark Hero — uses the imported Tiburon.svg */}
+
+      <main className="app-container">
         <div className="shark-hero">
-          <img src={sharkLogo} alt="Shark Downloader" className="shark-icon" />
+          <img src={sharkLogo} alt="" className="shark-icon" />
         </div>
 
         <div className="title-container">
@@ -111,6 +188,7 @@ function App() {
 
         <div className="glass-card">
           <form onSubmit={handleSearch} className="input-group">
+            <label htmlFor="url-input" className="visually-hidden">URL del video</label>
             <input
               type="url"
               id="url-input"
@@ -124,14 +202,14 @@ function App() {
             <button type="submit" id="search-btn" className="btn" disabled={loadingInfo}>
               {loadingInfo ? (
                 <>
-                  <div className="spinner"></div>
+                  <div className="spinner" aria-hidden="true"></div>
                   Analizando
                 </>
               ) : (
                 <>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="11" cy="11" r="8"/>
-                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8" />
+                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
                   </svg>
                   Analizar
                 </>
@@ -139,16 +217,23 @@ function App() {
             </button>
           </form>
 
-          {error && <div className="error-msg" id="error-message">{error}</div>}
+          {error && <div className="error-msg" role="alert">{error}</div>}
+
+          {job && !jobForThisVideo && isJobActive && (
+            <div className="notice" role="status">
+              <span>Descargando «{job.title}»: {statusText(job)}</span>
+              <button type="button" className="btn btn-cancel" onClick={handleCancel}>Cancelar</button>
+            </div>
+          )}
 
           {loadingInfo && (
-            <div className="loading-container">
+            <div className="loading-container" role="status">
               <div className="shark-loading">
-                <img src={sharkLogo} alt="Buscando..." className="shark-loading-icon" />
+                <img src={sharkLogo} alt="" className="shark-loading-icon" />
               </div>
               <p className="loading-text">
                 Rastreando el video en las profundidades
-                <span className="loading-dots">
+                <span className="loading-dots" aria-hidden="true">
                   <span></span>
                   <span></span>
                   <span></span>
@@ -160,73 +245,119 @@ function App() {
           {videoInfo && (
             <div className="video-info-card" id="video-info">
               <div className="thumbnail-container">
-                {showPreview ? (
-                  <video 
-                    className="thumbnail" 
-                    src={`/api/stream?url=${encodeURIComponent(url)}`} 
-                    controls 
-                    autoPlay 
-                    style={{objectFit: 'contain', backgroundColor: '#060d17'}}
+                {showPreview && !previewFailed ? (
+                  <video
+                    className="thumbnail thumbnail-video"
+                    src={`/api/preview/${videoInfo.infoId}`}
+                    controls
+                    autoPlay
+                    onError={() => setPreviewFailed(true)}
                   />
                 ) : (
                   <>
-                    <img src={videoInfo.thumbnail} alt={videoInfo.title} className="thumbnail" />
-                    <div className="preview-overlay">
-                      <button className="btn preview-btn" id="preview-btn" onClick={() => setShowPreview(true)}>
-                        ▶ Vista Previa
-                      </button>
-                    </div>
+                    {videoInfo.thumbnail && !thumbFailed ? (
+                      <img
+                        src={videoInfo.thumbnail}
+                        alt={videoInfo.title}
+                        className="thumbnail"
+                        referrerPolicy="no-referrer"
+                        onError={() => setThumbFailed(true)}
+                      />
+                    ) : (
+                      <div className="thumbnail thumbnail-placeholder">
+                        <img src={sharkLogo} alt="" />
+                      </div>
+                    )}
+                    {videoInfo.previewAvailable && !previewFailed && (
+                      <div className="preview-overlay">
+                        <button type="button" className="btn preview-btn" id="preview-btn" onClick={() => setShowPreview(true)}>
+                          ▶ Vista previa
+                        </button>
+                      </div>
+                    )}
+                    {previewFailed && (
+                      <div className="preview-unavailable">No se pudo reproducir la vista previa.</div>
+                    )}
                   </>
                 )}
               </div>
-              
+
               <div className="video-details">
                 <h2 className="video-title" title={videoInfo.title}>
                   {videoInfo.title}
                 </h2>
-                
+
                 <div className="formats-container">
                   <h3 className="formats-title">Opciones de descarga</h3>
                   <div className="formats-list">
-                    {videoInfo.formats.map((format, idx) => (
-                      <div className="format-item" key={idx}>
-                        <div className="format-info">
-                          <span className="format-res">{format.resolution}</span>
-                          <span className="format-ext">{format.ext ? format.ext.toUpperCase() : 'MP4'}</span>
-                          <span className="format-size">{formatSize(format.filesize)}</span>
+                    {videoInfo.formats.map((format) => {
+                      const isThis = jobForThisVideo && job.formatId === format.id;
+                      const busy = isThis && isJobActive;
+                      return (
+                        <div className="format-item" key={format.id}>
+                          <div className="format-info">
+                            <span className="format-res">
+                              {format.label}
+                              {format.note && <small className="format-note">{format.note}</small>}
+                            </span>
+                            <span className="format-ext">{(format.ext || 'mp4').toUpperCase()}</span>
+                            <span className="format-size">{formatSize(format.filesize, format.filesizeApprox)}</span>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-download-small"
+                            onClick={() => handleDownload(format)}
+                            disabled={Boolean(isJobActive)}
+                          >
+                            {busy ? (
+                              <>
+                                <div className="spinner small-spinner" aria-hidden="true"></div>
+                                {job.status === 'pending' ? 'En cola' :
+                                  job.status === 'merging' ? 'Uniendo' :
+                                    job.progressKnown ? `${Math.round(job.progress)}%` : 'Bajando'}
+                              </>
+                            ) : (
+                              <>
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                  <path d="M12 3V16M12 16L16 11.625M12 16L8 11.625" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                                  <path d="M15 21H9C6.17157 21 4.75736 21 3.87868 20.1213C3 19.2426 3 17.8284 3 15M21 15C21 17.8284 21 19.2426 20.1213 20.1213C19.8215 20.4211 19.4594 20.6186 19 20.7487" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                                </svg>
+                                Descargar
+                              </>
+                            )}
+                          </button>
                         </div>
-                        <button 
-                          className="btn btn-download-small"
-                          id={`download-btn-${idx}`}
-                          onClick={() => handleDownload(format.format_id)}
-                          disabled={downloadingFormatId !== null}
-                        >
-                          {downloadingFormatId === format.format_id ? (
-                            <>
-                              <div className="spinner small-spinner"></div>
-                              {downloadStatus === 'pending' ? 'En cola...' : 
-                               downloadStatus === 'merging' ? 'Uniendo...' : 
-                               `${Math.round(downloadProgress)}%`}
-                            </>
-                          ) : (
-                            <>
-                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                                <path d="M12 3V16M12 16L16 11.625M12 16L8 11.625" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                                <path d="M15 21H9C6.17157 21 4.75736 21 3.87868 20.1213C3 19.2426 3 17.8284 3 15M21 15C21 17.8284 21 19.2426 20.1213 20.1213C19.8215 20.4211 19.4594 20.6186 19 20.7487" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                              </svg>
-                              Descargar
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
+
+                {jobForThisVideo && (
+                  <div className={`download-status download-status-${job.status}`} role="status" aria-live="polite">
+                    {isJobActive && (
+                      <div
+                        className={`progress-bar ${job.progressKnown ? '' : 'progress-bar-indeterminate'}`}
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={job.progressKnown ? Math.round(job.progress) : undefined}
+                      >
+                        <div className="progress-bar-fill" style={{ width: job.progressKnown ? `${job.progress}%` : undefined }} />
+                      </div>
+                    )}
+                    <div className="download-status-row">
+                      <span>{statusText(job)}</span>
+                      {isJobActive && job.id && (
+                        <button type="button" className="btn btn-cancel" onClick={handleCancel}>Cancelar</button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
         </div>
-      </div>
+      </main>
     </>
   );
 }
