@@ -76,16 +76,16 @@ async function downloadToFile(url, destPath, { headers = {}, signal, onProgress 
 }
 
 /** Tamaño de un recurso remoto sin descargarlo (HEAD y, si falla, GET de 1 byte). */
-async function probeSize(url, headers = {}) {
+async function probeSize(url, headers = {}, signal) {
     try {
-        const head = await safeFetch(url, { method: 'HEAD', headers, timeoutMs: 5000 });
+        const head = await safeFetch(url, { method: 'HEAD', headers, signal, timeoutMs: 5000 });
         const len = Number.parseInt(head.headers.get('content-length'), 10);
         if (head.ok && len > 0) return len;
     } catch {
         // Algunos CDN bloquean HEAD
     }
     try {
-        const res = await safeFetch(url, { headers: { ...headers, Range: 'bytes=0-0' }, timeoutMs: 5000 });
+        const res = await safeFetch(url, { headers: { ...headers, Range: 'bytes=0-0' }, signal, timeoutMs: 5000 });
         if (res.body) await res.body.cancel().catch(() => {});
         const range = res.headers.get('content-range');
         const m = range && range.match(/\/(\d+)$/);

@@ -5,7 +5,9 @@ const config = require('../config');
 const logger = require('../logger');
 const { appError } = require('../errors');
 const { probeSize } = require('../utils/download');
-const { qualityLabel, UNKNOWN_QUALITY } = require('./formats');
+const { probeMedia } = require('../utils/mediaProbe');
+const { qualityLabel, dimensions } = require('./formats');
+const { thumbnailUrl } = require('./thumbnail');
 const ytdlp = require('./ytdlp');
 
 const DIRECT_FORMAT_ID = 'tiktok_direct';
@@ -30,12 +32,15 @@ async function resolveDirectUrl(url) {
         || (Array.isArray(r.video?.playAddr) ? r.video.playAddr[0] : null)
         || (typeof r.video === 'string' ? r.video : null);
     if (!videoUrl || !/^https?:\/\//.test(videoUrl)) return null;
-    return { url: videoUrl, desc: r.desc, avatar: r.author?.avatar };
+    const thumbnail = [r.video?.originCover, r.video?.cover]
+        .flatMap(urls => Array.isArray(urls) ? urls : []).map(url => thumbnailUrl(url)).find(Boolean);
+    return { url: videoUrl, desc: r.desc, thumbnail };
 }
 
 /**
  * TikTok: la librería da el video sin marca de agua y yt-dlp aporta título,
- * miniatura, duración y resolución. Ambas se piden en paralelo.
+ * miniatura y duración. Ambas fuentes se consultan en paralelo y se mide
+ * la resolución del archivo sin marca de agua que se va a entregar.
  */
 async function getInfo(url, { signal } = {}) {
     const [tkRes, ytRes] = await Promise.allSettled([
@@ -51,22 +56,23 @@ async function getInfo(url, { signal } = {}) {
         if (tkRes.status === 'rejected') logger.warn('TikTok: la librería falló, se usa yt-dlp', tkRes.reason);
         if (!raw) throw ytRes.reason || appError('EXTRACTION_FAILED', 502);
         // Sin URL directa: usar los formatos de yt-dlp (pueden llevar marca de agua)
-        return ytdlp.infoFromRaw(raw);
+        return ytdlp.infoFromRaw(raw, { signal });
     }
 
-    const height = raw ? Math.min(Number(raw.width) || Infinity, Number(raw.height) || Infinity) : null;
-    const label = Number.isFinite(height) ? qualityLabel(height) : UNKNOWN_QUALITY;
-    const filesize = await probeSize(direct.url);
+    const sample = await probeMedia(direct.url, { signal });
+    const { shortSide, width, height } = dimensions(sample);
+    const filesize = sample.filesize || await probeSize(direct.url, {}, signal);
 
     return {
         title: raw?.title || direct.desc || 'Video de TikTok',
-        thumbnail: raw?.thumbnail || direct.avatar || '',
+        thumbnail: (raw && ytdlp.pickThumbnail(raw)) || direct.thumbnail || '',
         duration: Number(raw?.duration) || 0,
         formats: [{
             id: DIRECT_FORMAT_ID,
             selector: null,
-            label,
-            height: Number.isFinite(height) ? height : null,
+            label: qualityLabel(shortSide),
+            height: shortSide || null,
+            resolution: width && height ? `${width}×${height}` : null,
             ext: 'mp4',
             filesize,
             filesizeApprox: false,

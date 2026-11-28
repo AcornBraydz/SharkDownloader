@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { sanitizeFilename } = require('../src/utils/files');
 const { Semaphore } = require('../src/utils/semaphore');
-const { extractVideoUrl, extractTitle } = require('../src/extractors/fakings');
+const { extractVideoUrl, extractTitle, extractThumbnail } = require('../src/extractors/fakings');
 
 test('sanitizeFilename elimina caracteres peligrosos y nombres reservados', () => {
     assert.equal(sanitizeFilename('a/b\\c:d*e?f"g<h>i|j', 'mp4'), 'a-b-c-d-e-f-g-h-i-j.mp4');
@@ -37,4 +37,9 @@ test('Fakings: prefiere og:video y descarta tráileres', () => {
     const noOg = '<script>var a="https://cdn.example.com/trailer.mp4"; var b="https://cdn.example.com/video.mp4";</script>';
     assert.equal(extractVideoUrl(noOg), 'https://cdn.example.com/video.mp4');
     assert.equal(extractVideoUrl('<p>nada</p>'), null);
+});
+
+test('Fakings: admite la portada relativa que usa el reproductor', () => {
+    assert.equal(extractThumbnail('<video poster="/portadas/video.jpg?abc=1&amp;xyz=2"></video>',
+        'https://tv.fakings.com/video/slug'), 'https://tv.fakings.com/portadas/video.jpg?abc=1&xyz=2');
 });

@@ -3,7 +3,9 @@
 const { appError } = require('../errors');
 const { safeFetch } = require('../security/url');
 const { probeSize } = require('../utils/download');
-const { UNKNOWN_QUALITY } = require('./formats');
+const { probeMedia } = require('../utils/mediaProbe');
+const { dimensions, qualityLabel } = require('./formats');
+const { thumbnailUrl } = require('./thumbnail');
 
 const DIRECT_FORMAT_ID = 'fakings_direct';
 const MAX_HTML_BYTES = 5 * 1024 * 1024;
@@ -69,11 +71,11 @@ function extractTitle(html, url) {
     return slug ? decodeURIComponent(slug[1]).replace(/-/g, ' ') : 'Video';
 }
 
-function extractThumbnail(html) {
-    const og = metaContent(html, 'og:image');
-    if (og && /^https:\/\//.test(og)) return og;
+function extractThumbnail(html, pageUrl) {
+    const og = metaContent(html, 'og:image(?::secure_url|:url)?');
+    const poster = html.match(/<video\b[^>]*\s+poster\s*=\s*["']([^"']+)["']/i)?.[1];
     const m = html.match(/https:\/\/[^\s"'<>]+\/videos\/portada_[^\s"'<>]+\.jpg/i);
-    return m ? m[0] : '';
+    return thumbnailUrl(og, pageUrl) || thumbnailUrl(poster && decodeUrl(poster), pageUrl) || thumbnailUrl(m?.[0]);
 }
 
 async function resolveDirectUrl(url, signal) {
@@ -85,16 +87,19 @@ async function resolveDirectUrl(url, signal) {
 
 async function getInfo(url, { signal } = {}) {
     const { html, videoUrl } = await resolveDirectUrl(url, signal);
-    const filesize = await probeSize(videoUrl);
+    const sample = await probeMedia(videoUrl, { signal });
+    const { shortSide, width, height } = dimensions(sample);
+    const filesize = sample.filesize || await probeSize(videoUrl, {}, signal);
     return {
         title: extractTitle(html, url),
-        thumbnail: extractThumbnail(html),
+        thumbnail: extractThumbnail(html, url),
         duration: 0,
         formats: [{
             id: DIRECT_FORMAT_ID,
             selector: null,
-            label: UNKNOWN_QUALITY,
-            height: null,
+            label: qualityLabel(shortSide),
+            height: shortSide || null,
+            resolution: width && height ? `${width}×${height}` : null,
             ext: 'mp4',
             filesize,
             filesizeApprox: false,
@@ -107,4 +112,4 @@ async function getInfo(url, { signal } = {}) {
     };
 }
 
-module.exports = { getInfo, resolveDirectUrl, extractVideoUrl, extractTitle, DIRECT_FORMAT_ID };
+module.exports = { getInfo, resolveDirectUrl, extractVideoUrl, extractTitle, extractThumbnail, DIRECT_FORMAT_ID };

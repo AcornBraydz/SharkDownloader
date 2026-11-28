@@ -4,15 +4,27 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { qualityLabel, buildFormats, pickPreviewFormat, toPublicFormat } = require('../src/extractors/formats');
 
-test('qualityLabel usa la escala estándar con tolerancia', () => {
+test('qualityLabel usa nombres estándar y conserva las resoluciones no estándar', () => {
     assert.equal(qualityLabel(2160), '4K (2160p)');
     assert.equal(qualityLabel(1080), 'Full HD (1080p)');
-    assert.equal(qualityLabel(1072), 'Full HD (1080p)');
+    assert.equal(qualityLabel(1072), '1072p');
+    assert.equal(qualityLabel(2048), '2048p');
     assert.equal(qualityLabel(720), 'HD (720p)');
     assert.equal(qualityLabel(160), '160p');
     assert.equal(qualityLabel(100), '100p');
     assert.equal(qualityLabel(0), 'Calidad original');
     assert.equal(qualityLabel(undefined), 'Calidad original');
+});
+
+test('conserva formatos vertical y horizontal con el mismo lado corto', () => {
+    const formats = buildFormats({ formats: [
+        { format_id: 'horizontal', resolution: '1920 × 1080', ext: 'mp4' },
+        { format_id: 'vertical', width: 1080, height: 1920, ext: 'mp4' },
+    ] });
+    assert.deepEqual(formats.map(f => f.label), [
+        'Full HD (1080p) · 1920×1080',
+        'Full HD (1080p) · 1080×1920',
+    ]);
 });
 
 test('un video vertical 1080x1920 es 1080p, no 2K', () => {
@@ -128,6 +140,7 @@ test('vista previa: MP4 progresivo por HTTP, cercano a 480p; nada si solo hay HL
 test('miniatura: usa thumbnail, luego thumbnails[], y reconstruye la de Twitch', () => {
     const { pickThumbnail } = require('../src/extractors/ytdlp');
     assert.equal(pickThumbnail({ thumbnail: 'https://a/t.jpg' }), 'https://a/t.jpg');
+    assert.equal(pickThumbnail({ thumbnail: 'http://a/t.jpg', thumbnails: [{ url: 'https://a/f.jpg' }] }), 'https://a/f.jpg');
     assert.equal(pickThumbnail({ thumbnails: [{ url: 'https://a/1.jpg' }, { url: 'https://a/2.jpg' }] }), 'https://a/2.jpg');
     assert.equal(
         pickThumbnail({ extractor_key: 'TwitchVod', formats: [{ url: 'https://d2nvs31859zcd8.cloudfront.net/abc123_canal_456/chunked/index-dvr.m3u8' }] }),

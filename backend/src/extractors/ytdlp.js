@@ -11,7 +11,9 @@ const { appError, fromYtDlpError } = require('../errors');
 const { track, killTree } = require('../utils/process');
 const { filesForJob } = require('../utils/files');
 const { probeSize } = require('../utils/download');
-const { buildFormats, pickPreviewFormat } = require('./formats');
+const { probeMedia } = require('../utils/mediaProbe');
+const { buildFormats, dimensions, hasVideo, isDirectHttp, pickPreviewFormat } = require('./formats');
+const { thumbnailUrl } = require('./thumbnail');
 
 const BINARY_PATH = require('yt-dlp-exec/src/constants').YOUTUBE_DL_PATH;
 
@@ -65,13 +67,29 @@ async function getRawInfo(url, { signal } = {}) {
 }
 
 async function getInfo(url, opts) {
-    return infoFromRaw(await getRawInfo(url, opts));
+    return infoFromRaw(await getRawInfo(url, opts), opts);
 }
 
-async function infoFromRaw(raw) {
-    const formats = buildFormats(raw);
+async function infoFromRaw(raw, { signal } = {}) {
+    const sourceFormats = raw.formats?.length ? raw.formats : [raw];
+    const formatsWithoutDimensions = sourceFormats.filter(format =>
+        hasVideo(format) && !dimensions(format).shortSide && format.url &&
+        (isDirectHttp(format) || /^m3u8(?:_native)?$/.test(format.protocol || '')));
+    const measured = await Promise.all(formatsWithoutDimensions.slice(0, 3).map(async format => {
+        const hls = !isDirectHttp(format);
+        const { filesize, ...size } = await probeMedia(format.url, { headers: format.http_headers, signal, hls });
+        return [format, {
+            ...format,
+            ...size,
+            ...(filesize && !format.filesize && !format.filesize_approx
+                ? { [hls ? 'filesize_approx' : 'filesize']: filesize }
+                : {}),
+        }];
+    }));
+    const updates = new Map(measured);
+    const formats = buildFormats({ ...raw, formats: sourceFormats.map(format => updates.get(format) || format) });
     if (!formats.length) throw appError('NO_VIDEO', 422);
-    await fillMissingSizes(formats);
+    await fillMissingSizes(formats, signal);
     return {
         title: raw.title || 'Video',
         thumbnail: pickThumbnail(raw),
@@ -86,11 +104,11 @@ async function infoFromRaw(raw) {
  * en paralelo y con timeout corto. Los formatos que se fusionan con audio no
  * se consultan: el tamaño del video solo sería engañoso.
  */
-async function fillMissingSizes(formats) {
+async function fillMissingSizes(formats, signal) {
     await Promise.all(formats
         .filter(f => !f.filesize && f.url && f.hasAudio)
         .map(async f => {
-            const size = await probeSize(f.url, f.headers);
+            const size = await probeSize(f.url, f.headers, signal);
             if (size) {
                 f.filesize = size;
                 f.filesizeApprox = false;
@@ -99,9 +117,11 @@ async function fillMissingSizes(formats) {
 }
 
 function pickThumbnail(raw) {
-    if (raw.thumbnail) return raw.thumbnail;
-    const thumbnail = Array.isArray(raw.thumbnails) && raw.thumbnails.findLast(item => item?.url);
-    if (thumbnail) return thumbnail.url;
+    const primary = thumbnailUrl(raw.thumbnail);
+    if (primary) return primary;
+    const thumbnail = Array.isArray(raw.thumbnails) && raw.thumbnails.findLast(item =>
+        !/storyboard/i.test(item?.id || '') && thumbnailUrl(item?.url));
+    if (thumbnail) return thumbnailUrl(thumbnail.url);
     if ((raw.extractor_key === 'KickVOD' || raw.extractor === 'kick:vod') &&
         /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(raw.id)) {
         return `https://web.kick.com/api/v1/videos/${raw.id}/thumbnail.jpeg`;

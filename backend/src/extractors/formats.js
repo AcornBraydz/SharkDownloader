@@ -28,21 +28,25 @@ const UNKNOWN_QUALITY = 'Calidad original';
 
 function qualityLabel(shortSide) {
     if (!shortSide || !Number.isFinite(shortSide) || shortSide <= 0) return UNKNOWN_QUALITY;
-    for (const [standard, label] of QUALITY_LADDER) {
-        // 10% de tolerancia: 1072p o 1080x1350 siguen siendo "1080p"
-        if (Math.abs(shortSide - standard) <= standard * 0.1) return label;
-    }
-    return `${Math.round(shortSide)}p`;
+    return QUALITY_LADDER.find(([standard]) => shortSide === standard)?.[1] || `${shortSide}p`;
+}
+
+function positivePixels(value) {
+    const pixels = Number(value);
+    return Number.isSafeInteger(pixels) && pixels > 0 ? pixels : 0;
 }
 
 function dimensions(f) {
-    let width = Number(f.width) || 0;
-    let height = Number(f.height) || 0;
+    let width = positivePixels(f.width);
+    let height = positivePixels(f.height);
     if ((!width || !height) && typeof f.resolution === 'string') {
-        const m = f.resolution.match(/^(\d{2,5})x(\d{2,5})$/);
+        const value = f.resolution.trim();
+        const m = value.match(/^(\d{2,5})\s*[x×]\s*(\d{2,5})$/i);
         if (m) {
             width = width || Number(m[1]);
             height = height || Number(m[2]);
+        } else if (!width) {
+            height = height || positivePixels(value.match(/^(\d{2,5})p$/i)?.[1]);
         }
     }
     const shortSide = width && height ? Math.min(width, height) : height || 0;
@@ -55,7 +59,7 @@ function hasVideo(f) {
     if (/storyboard/i.test(f.format_note || '')) return false;
     if (f.vcodec) return true;
     // vcodec desconocido: aceptarlo solo si parece video
-    return Boolean(f.height || f.width || ['mp4', 'webm', 'mov', 'mkv', 'flv'].includes(f.ext));
+    return Boolean(dimensions(f).shortSide || ['mp4', 'webm', 'mov', 'mkv', 'flv'].includes(f.ext));
 }
 
 function isAudioOnly(f) {
@@ -108,7 +112,7 @@ function buildFormats(info) {
     const audioBytes = audio ? sizeOf(audio, duration).bytes : null;
 
     const candidates = list.filter(hasVideo).map(f => {
-        const { shortSide } = dimensions(f);
+        const { width, height, shortSide } = dimensions(f);
         // Solo se une con audio si existe una pista de audio separada. Algunos
         // sitios (Instagram) marcan acodec "none" en archivos que sí traen audio
         // y no ofrecen audio aparte; pedir "+bestaudio" ahí hace fallar la descarga.
@@ -127,6 +131,7 @@ function buildFormats(info) {
                 : String(f.format_id ?? 'best'),
             label: qualityLabel(shortSide),
             height: shortSide || null,
+            resolution: width && height ? `${width}×${height}` : null,
             ext: needsMerge ? 'mp4' : (f.ext || 'mp4'),
             filesize,
             filesizeApprox,
@@ -140,21 +145,28 @@ function buildFormats(info) {
         };
     });
 
-    // Mejor formato por cada etiqueta de calidad: codec compatible, luego
+    // Mejor formato por dimensiones: codec compatible, luego
     // HTTP directo, luego mayor bitrate.
     const better = (a, b) =>
         a.codec !== b.codec ? a.codec > b.codec
             : a.direct !== b.direct ? a.direct > b.direct
                 : a.bitrate > b.bitrate;
-    const byLabel = new Map();
+    const byResolution = new Map();
     for (const c of candidates) {
-        const current = byLabel.get(c.label);
-        if (!current || better(c, current)) byLabel.set(c.label, c);
+        const key = c.resolution || c.label;
+        const current = byResolution.get(key);
+        if (!current || better(c, current)) byResolution.set(key, c);
     }
 
-    return [...byLabel.values()]
+    const distinct = [...byResolution.values()];
+    const labelCount = new Map();
+    for (const { label } of distinct) labelCount.set(label, (labelCount.get(label) || 0) + 1);
+    return distinct
         .sort((a, b) => (b.height || 0) - (a.height || 0))
-        .map(({ codec, direct, bitrate, ...rest }) => rest);
+        .map(({ codec, direct, bitrate, ...rest }) => {
+            if (rest.resolution && labelCount.get(rest.label) > 1) rest.label += ` · ${rest.resolution}`;
+            return rest;
+        });
 }
 
 /**
@@ -183,6 +195,7 @@ function toPublicFormat(f) {
         id: f.id,
         label: f.label,
         height: f.height,
+        resolution: f.resolution || null,
         ext: f.ext,
         filesize: f.filesize,
         filesizeApprox: f.filesizeApprox,
@@ -190,4 +203,4 @@ function toPublicFormat(f) {
     };
 }
 
-module.exports = { qualityLabel, buildFormats, pickPreviewFormat, toPublicFormat, UNKNOWN_QUALITY };
+module.exports = { UNKNOWN_QUALITY, qualityLabel, dimensions, hasVideo, isDirectHttp, buildFormats, pickPreviewFormat, toPublicFormat };
