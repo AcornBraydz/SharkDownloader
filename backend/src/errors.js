@@ -57,7 +57,7 @@ function fromYtDlpError(err, fallbackCode = 'EXTRACTION_FAILED') {
     if (/unsupported url|no suitable extractor/i.test(text)) return appError('UNSUPPORTED_SITE', 422, err);
     if (/requested format is not available/i.test(text)) return appError('FORMAT_UNAVAILABLE', 409, err);
     if (/video unavailable|not available|has been removed|does not exist|HTTP Error 404|geo.?restrict/i.test(text)) return appError('UNAVAILABLE', 422, err);
-    if (/File is larger than max-filesize|max-filesize/i.test(text)) return appError('TOO_LARGE', 413, err);
+    if (/File is larger than max-filesize/i.test(`${text} ${err?.stdout || ''}`)) return appError('TOO_LARGE', 413, err);
     return appError(fallbackCode, 502, err);
 }
 

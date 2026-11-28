@@ -124,12 +124,49 @@ function twitchThumbnailFallback(raw) {
 /**
  * Descarga con yt-dlp a `<tempDir>/<jobId>.<ext>` y devuelve la ruta final.
  */
-async function download({ url, selector, jobId, signal, onProgress }) {
+async function download(options) {
+    const { url, jobId, signal } = options;
+    const deadline = Date.now() + config.jobTimeoutMs;
+    try {
+        try {
+            return await downloadAttempt(options, {}, config.jobTimeoutMs);
+        } catch (err) {
+            const { hostname, pathname } = new URL(url);
+            const twitchVod = /(?:^|\.)twitch\.tv$/i.test(hostname) && /^\/videos\/\d+\/?$/.test(pathname);
+            if (signal?.aborted || err.timedOut || !twitchVod ||
+                !/Initialization fragment found after media fragments/i.test(err.stderr || '')) throw err;
+
+            // El lector HLS nativo no admite un segundo fragmento de inicialización.
+            // FFmpeg debe empezar de cero y conserva el límite de tamaño de la descarga.
+            await Promise.all(filesForJob(config.tempDir, jobId).map(file => fs.promises.rm(file, { force: true })));
+            if (signal?.aborted) throw appError('CANCELED', 499);
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) throw appError('TIMEOUT', 504);
+            return await downloadAttempt(options, {
+                downloader: 'm3u8:ffmpeg',
+                downloaderArgs: [
+                    'ffmpeg_i:-protocol_whitelist https,tls,tcp,crypto',
+                    `ffmpeg_o:-fs ${config.maxFileSizeBytes + 1}`,
+                ],
+            }, remaining);
+        }
+    } catch (err) {
+        const text = `${err.stderr || ''} ${err.message || ''}`;
+        if (!signal?.aborted && !err.isCanceled && !err.timedOut && text.includes('WinError 32')) {
+            const rescued = await rescueLockedMerge(jobId);
+            if (rescued) return validateFileSize(rescued);
+        }
+        throw fromYtDlpError(err, 'DOWNLOAD_FAILED');
+    }
+}
+
+async function downloadAttempt({ url, selector, jobId, signal, onProgress }, flags, timeoutMs) {
     const outputTemplate = path.join(config.tempDir, `${jobId}.%(ext)s`);
     const isMerging = selector.includes('+');
 
     const child = ytDlp.exec(url, {
         ...BASE_FLAGS,
+        ...flags,
         format: selector,
         output: outputTemplate,
         ffmpegLocation: ffmpegPath,
@@ -162,22 +199,18 @@ async function download({ url, selector, jobId, signal, onProgress }) {
         }
     });
 
-    try {
-        await runWithTimeout(child, config.jobTimeoutMs, signal);
-    } catch (err) {
-        const text = `${err.stderr || ''} ${err.message || ''}`;
-        if (!err.isCanceled && !err.timedOut && text.includes('WinError 32')) {
-            const rescued = await rescueLockedMerge(jobId);
-            if (rescued) return rescued;
-        }
-        throw fromYtDlpError(err, 'DOWNLOAD_FAILED');
-    }
+    await runWithTimeout(child, timeoutMs, signal);
 
     if (tooLarge) throw appError('TOO_LARGE', 413);
 
     const finalFile = findFinalFile(jobId);
     if (!finalFile) throw appError('DOWNLOAD_FAILED', 500, new Error('yt-dlp terminó pero no se encontró el archivo'));
-    return finalFile;
+    return validateFileSize(finalFile);
+}
+
+function validateFileSize(file) {
+    if (fs.statSync(file).size > config.maxFileSizeBytes) throw appError('TOO_LARGE', 413);
+    return file;
 }
 
 const PARTIAL_FILE = /\.(part|ytdl|temp\.\w+|part-Frag\d+)$|\.f\d+[\w-]*\.\w+$/i;
