@@ -58,7 +58,7 @@ function fromYtDlpError(err, fallbackCode = 'EXTRACTION_FAILED') {
     if (/unsupported url|no suitable extractor/i.test(text)) return appError('UNSUPPORTED_SITE', 422, err);
     if (/requested format is not available/i.test(text)) return appError('FORMAT_UNAVAILABLE', 409, err);
     if (/no video (?:could be )?found in this (?:post|tweet)/i.test(text)) return appError('NO_VIDEO', 422, err);
-    if (/HTTP Error 50[0234]|fragment \d+ not found, unable to continue/i.test(text)) {
+    if (/HTTP Error 50[0234]|fragment \d+ not found, unable to continue|could not resolve host|connection (?:reset|timed out|aborted)|unable to download (?:video data|fragment).*HTTP Error (?:401|403|404|410)/i.test(text)) {
         return appError('UPSTREAM_UNAVAILABLE', 502, err);
     }
     if (/video unavailable|not available|has been removed|does not exist|HTTP Error 404|geo.?restrict/i.test(text)) return appError('UNAVAILABLE', 422, err);

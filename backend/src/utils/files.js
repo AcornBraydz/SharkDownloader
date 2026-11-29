@@ -38,7 +38,7 @@ function emptyDir(dir) {
     if (!fs.existsSync(dir)) return;
     for (const file of fs.readdirSync(dir)) {
         try {
-            fs.rmSync(path.join(dir, file), { force: true, recursive: true });
+            fs.rmSync(path.join(dir, file), { force: true, recursive: true, maxRetries: 5, retryDelay: 120 });
         } catch (err) {
             logger.warn(`No se pudo borrar el temporal ${file}`, err);
         }

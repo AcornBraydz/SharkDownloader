@@ -2,7 +2,7 @@
 setlocal
 title Shark Downloader - Compartir con enlace publico
 color 0B
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 echo ===================================================
 echo       SHARK DOWNLOADER (enlace publico)
@@ -23,7 +23,7 @@ if errorlevel 1 (
     goto :fin
 )
 
-call "%~dp0scripts\preparar.bat"
+call "%~dp0preparar.bat"
 if errorlevel 1 goto :fin
 
 :pedir

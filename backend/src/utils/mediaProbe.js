@@ -47,12 +47,34 @@ function probeDimensions(bytes, signal) {
             '-hide_banner', '-protocol_whitelist', 'pipe', '-i', 'pipe:0',
             '-map', '0:v:0', '-frames:v', '1', '-c', 'copy', '-f', 'null', '-',
         ], { windowsHide: true, signal, timeout: 2000 }, (_err, _stdout, stderr) => {
-            const stream = stderr.split('\n').find(line => /^\s*Stream #.*Video:/.test(line));
-            const size = stream?.match(/\b([1-9]\d{1,4})x([1-9]\d{1,4})\b/);
-            resolve(size ? { width: Number(size[1]), height: Number(size[2]) } : {});
+            resolve(videoDimensions(stderr));
         }));
         child.stdin.on('error', () => {});
         child.stdin.end(bytes);
+    });
+}
+
+function videoDimensions(output) {
+    const video = output.match(/^[ \t]*Stream #.*Video:.*(?:\r?\n(?![ \t]*Stream #).*)*/m)?.[0];
+    const size = video?.split('\n')[0].match(/\b([1-9]\d{1,4})x([1-9]\d{1,4})\b/);
+    if (!size) return {};
+    const width = Number(size[1]);
+    const height = Number(size[2]);
+    const rotation = Number(video.match(/displaymatrix: rotation of (-?\d+(?:\.\d+)?)/)?.[1]);
+    return Math.abs(rotation % 180) === 90 ? { width: height, height: width } : { width, height };
+}
+
+/** Lee las dimensiones del video descargado usando solo el archivo local. */
+function probeLocalVideo(file, signal) {
+    if (!ffmpegPath || signal?.aborted) return Promise.resolve({});
+    return new Promise(resolve => {
+        track(execFile(ffmpegPath, [
+            '-hide_banner', '-nostdin', '-protocol_whitelist', 'file',
+            '-format_whitelist', 'mov,matroska,webm,avi,flv,mpegts,mpeg,ogg,asf', '-i', file,
+            '-map', '0:v:0', '-frames:v', '1', '-c', 'copy', '-f', 'null', '-',
+        ], { windowsHide: true, signal, timeout: 5000 }, (err, _stdout, stderr) => {
+            resolve(err ? {} : videoDimensions(stderr));
+        }));
     });
 }
 
@@ -182,4 +204,4 @@ async function sampleThumbnail(url, signal) {
     });
 }
 
-module.exports = { probeMedia, sampleThumbnail };
+module.exports = { probeMedia, probeLocalVideo, sampleThumbnail };

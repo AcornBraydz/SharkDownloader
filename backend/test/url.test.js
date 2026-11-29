@@ -13,6 +13,30 @@ test('acepta URLs de sitios soportados y normaliza', () => {
     assert.equal(validateUserUrl('https://kick.com/video/1').site, 'kick');
     assert.equal(validateUserUrl('https://www.pornhub.com/view_video.php?viewkey=abc123').site, 'pornhub');
     assert.equal(validateUserUrl('https://www.xnxx.com/video-abc123').site, 'xnxx');
+    assert.equal(validateUserUrl('https://www.superporn.com/es/video/prueba').site, 'superporn');
+    assert.equal(validateUserUrl('https://ar.xhamster.com/videos/prueba').site, 'xhamster');
+    assert.equal(validateUserUrl('https://www.muyzorras.com/videos/prueba.shtml').site, 'muyzorras');
+    assert.equal(validateUserUrl('https://www.videospornogratisx.net/prueba/').site, 'videospornogratisx');
+    assert.equal(validateUserUrl('https://es.erome.com/a/example').site, 'erome');
+});
+
+test('XVideos conserva el dominio de la ficha al validar enlaces regionales', () => {
+    for (const host of ['www.xvideos.es', 'xvideos.es', 'www.xvideos.com']) {
+        const url = `https://${host}/video.abc123/prueba`;
+        assert.deepEqual(validateUserUrl(url), { href: url, hostname: host, site: 'xvideos' });
+    }
+    assert.throws(() => validateUserUrl('https://xvideos.es.example.net/video.abc123/prueba'), { code: 'UNSUPPORTED_SITE' });
+});
+
+test('normaliza el dominio español de XNXX y conserva la ruta del video', () => {
+    for (const host of ['www.xnxx.es', 'xnxx.es', 'video.xnxx.es', 'xnxx.com']) {
+        assert.deepEqual(validateUserUrl(`https://${host}/video-abc123/prueba?from=home`), {
+            href: 'https://www.xnxx.com/video-abc123/prueba?from=home',
+            hostname: 'www.xnxx.com',
+            site: 'xnxx',
+        });
+    }
+    assert.equal(validateUserUrl('https://video.xnxx.com/video-abc123/prueba').hostname, 'video.xnxx.com');
 });
 
 test('rechaza inyección de argumentos de yt-dlp', () => {
@@ -40,6 +64,7 @@ test('no se deja engañar por el nombre del sitio dentro de la URL (SSRF)', () =
         'https://fakings.com.attacker.net/',
         'https://pornhub.com.example.net/view_video.php?viewkey=abc123',
         'https://notxnxx.com/video-abc123',
+        'https://xnxx.es.example.net/video-abc123',
     ];
     for (const url of tricks) {
         assert.throws(() => validateUserUrl(url), { code: 'UNSUPPORTED_SITE' }, url);

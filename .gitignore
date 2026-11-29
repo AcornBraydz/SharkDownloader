@@ -6,3 +6,6 @@ dist/
 frontend/dist/
 .env
 .DS_Store
+desktop/runtime/
+/Shark Downloader.exe
+/Shark Downloader.exe.config

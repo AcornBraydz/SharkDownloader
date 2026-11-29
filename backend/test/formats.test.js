@@ -12,8 +12,8 @@ test('qualityLabel usa nombres estándar y conserva las resoluciones no estánda
     assert.equal(qualityLabel(720), 'HD (720p)');
     assert.equal(qualityLabel(160), '160p');
     assert.equal(qualityLabel(100), '100p');
-    assert.equal(qualityLabel(0), 'Calidad original');
-    assert.equal(qualityLabel(undefined), 'Calidad original');
+    assert.equal(qualityLabel(0), 'Resolución desconocida');
+    assert.equal(qualityLabel(undefined), 'Resolución desconocida');
 });
 
 test('conserva formatos vertical y horizontal con el mismo lado corto', () => {
@@ -39,7 +39,7 @@ test('resolución "1920x1080" sin height se lee como 1080p', () => {
 
 test('un format_id con bitrate (hls-2176) ya no se etiqueta como 4K', () => {
     const [f] = buildFormats({ formats: [{ format_id: 'hls-2176', vcodec: 'avc1', acodec: 'mp4a', ext: 'mp4', url: 'https://x/sd/y.m3u8', protocol: 'm3u8_native' }] });
-    assert.equal(f.label, 'Calidad original');
+    assert.equal(f.label, 'Resolución desconocida');
     assert.equal(f.height, null);
 });
 

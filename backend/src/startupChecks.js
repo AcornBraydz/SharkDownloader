@@ -7,17 +7,18 @@ const ffmpegPath = require('ffmpeg-static');
 const config = require('./config');
 const logger = require('./logger');
 const { getVersion } = require('./extractors/ytdlp');
+const { track } = require('./utils/process');
 
 const MAX_YTDLP_AGE_DAYS = 45;
 
 function commandExists(cmd) {
     return new Promise(resolve => {
-        execFile(cmd, ['--version'], { windowsHide: true, timeout: 5000 }, err => resolve(!err));
+        track(execFile(cmd, ['--version'], { windowsHide: true, timeout: 5000 }, err => resolve(!err)));
     });
 }
 
 /** Avisos al arrancar: frontend compilado, ffmpeg, versión de yt-dlp, Deno. */
-async function runStartupChecks() {
+async function runStartupChecks(signal) {
     if (!fs.existsSync(path.join(config.frontendDist, 'index.html'))) {
         logger.warn('No existe frontend/dist. Ejecuta "npm run build" dentro de la carpeta frontend.');
     }
@@ -26,6 +27,7 @@ async function runStartupChecks() {
     }
 
     const version = await getVersion();
+    if (signal?.aborted) return;
     if (!version) {
         logger.warn('No se pudo ejecutar yt-dlp. Reinstala dependencias con "npm ci".');
     } else {
@@ -38,7 +40,7 @@ async function runStartupChecks() {
         }
     }
 
-    if (!(await commandExists('deno'))) {
+    if (!(await commandExists('deno')) && !signal?.aborted) {
         logger.warn('No se encontró Deno. Las versiones recientes de yt-dlp lo usan para YouTube; si YouTube falla, instálalo con:  winget install DenoLand.Deno');
     }
 }

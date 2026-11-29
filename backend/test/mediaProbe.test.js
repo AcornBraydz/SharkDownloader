@@ -40,7 +40,17 @@ test('mide el MP4 con el índice al final y un clip HLS con rangos de bytes', as
             'Content-Range': `bytes ${start}-${Number(start) + bytes.length - 1}/${asset.length}`,
         } });
     });
-    const { probeMedia } = require('../src/utils/mediaProbe');
+    const { probeMedia, probeLocalVideo } = require('../src/utils/mediaProbe');
+    const { verifyDownload } = require('../src/services/downloadRunner');
+    assert.deepEqual(await probeLocalVideo(mp4Path), { width: 640, height: 352 });
+    assert.equal(await verifyDownload(mp4Path, { resolution: '640×352', height: 352 }), null);
+    assert.equal(await verifyDownload(mp4Path, { height: 352 }), null);
+    assert.deepEqual(await verifyDownload(mp4Path, { resolution: '1080×1920', height: 1080 }), {
+        expected: '1080×1920', actual: '640×352',
+    });
+    assert.deepEqual(await verifyDownload(join(dir, 'missing.mp4'), { height: 720 }), {
+        expected: '720p', actual: null,
+    });
     assert.deepEqual(await probeMedia('https://cdn.example/video.mp4'), {
         width: 640, height: 352, filesize: padded.length,
     });

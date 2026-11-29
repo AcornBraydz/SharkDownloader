@@ -7,7 +7,7 @@ const logger = require('../logger');
 const { appError, AppError } = require('../errors');
 const { removeQuietly, freeDiskBytes, filesForJob } = require('../utils/files');
 
-const ACTIVE_STATES = new Set(['pending', 'downloading', 'merging']);
+const ACTIVE_STATES = new Set(['pending', 'downloading', 'merging', 'retrying', 'verifying']);
 
 /**
  * Cola de descargas con límites:
@@ -18,8 +18,9 @@ const ACTIVE_STATES = new Set(['pending', 'downloading', 'merging']);
  *  - cancelación y expiración de archivos.
  */
 class JobManager {
-    constructor({ runner, tempDir, maxConcurrent, maxQueue, maxPerClient, minFreeDiskBytes, completedFileTtlMs, jobTtlMs }) {
+    constructor({ runner, verify, tempDir, maxConcurrent, maxQueue, maxPerClient, minFreeDiskBytes, completedFileTtlMs, jobTtlMs }) {
         this.runner = runner;
+        this.verify = verify;
         this.tempDir = tempDir;
         this.maxConcurrent = maxConcurrent;
         this.maxQueue = maxQueue;
@@ -30,7 +31,7 @@ class JobManager {
 
         this.jobs = new Map();
         this.queue = [];
-        this.active = 0;
+        this.running = new Set();
     }
 
     create({ clientId, title, ext, payload }) {
@@ -92,13 +93,13 @@ class JobManager {
     }
 
     _next() {
-        while (this.active < this.maxConcurrent && this.queue.length) {
+        while (this.running.size < this.maxConcurrent && this.queue.length) {
             const job = this.queue.shift();
-            this.active++;
-            this._run(job).finally(() => {
-                this.active--;
+            const running = this._run(job).finally(() => {
+                this.running.delete(running);
                 this._next();
             });
+            this.running.add(running);
         }
     }
 
@@ -111,9 +112,16 @@ class JobManager {
             if (typeof update.progressKnown === 'boolean') job.progressKnown = update.progressKnown;
         };
         try {
-            const filePath = await this.runner(job, { signal: job.controller.signal, onProgress });
-            if (job.controller.signal.aborted) throw appError('CANCELED', 499);
+            const { signal } = job.controller;
+            const filePath = await this.runner(job, { signal, onProgress });
+            signal.throwIfAborted();
             job.filePath = filePath;
+            const format = job.payload?.format;
+            if (this.verify && (format?.resolution || format?.height)) {
+                job.status = 'verifying';
+                job.verification = await this.verify(filePath, format, signal);
+                signal.throwIfAborted();
+            }
             job.ext = path.extname(filePath).slice(1) || job.ext;
             job.status = 'completed';
             job.progress = 100;
@@ -162,11 +170,12 @@ class JobManager {
         }
         // Archivos huérfanos (de jobs que ya no existen). Se consulta el mapa en
         // el momento de borrar para no tocar archivos de jobs recién creados.
-        fs.readdir(this.tempDir, (err, files) => {
+        fs.readdir(this.tempDir, { withFileTypes: true }, (err, files) => {
             if (err) return;
             for (const file of files) {
-                const jobId = file.split('.')[0];
-                if (!this.jobs.has(jobId)) removeQuietly(path.join(this.tempDir, file));
+                if (!file.isFile()) continue;
+                const jobId = file.name.split('.')[0];
+                if (!this.jobs.has(jobId)) removeQuietly(path.join(this.tempDir, file.name));
             }
         });
     }
@@ -176,6 +185,7 @@ class JobManager {
         for (const job of this.jobs.values()) {
             if (ACTIVE_STATES.has(job.status)) job.controller.abort(appError('CANCELED', 499));
         }
+        return Promise.allSettled(this.running);
     }
 
     toPublic(job) {
@@ -187,6 +197,7 @@ class JobManager {
             queuePosition: this.queuePosition(job),
             ext: job.ext,
             error: job.error,
+            verification: job.verification || null,
         };
     }
 }

@@ -25,7 +25,13 @@ const SITES = [
     { id: 'dailymotion', hosts: ['dailymotion.com', 'dai.ly'] },
     { id: 'fakings', hosts: ['tv.fakings.com'] },
     { id: 'pornhub', hosts: ['pornhub.com'] },
-    { id: 'xnxx', hosts: ['xnxx.com'] },
+    { id: 'xnxx', hosts: ['xnxx.com', 'xnxx.es'] },
+    { id: 'xvideos', hosts: ['xvideos.com', 'xvideos.es'] },
+    { id: 'superporn', hosts: ['superporn.com'] },
+    { id: 'xhamster', hosts: ['xhamster.com'] },
+    { id: 'muyzorras', hosts: ['muyzorras.com'] },
+    { id: 'videospornogratisx', hosts: ['videospornogratisx.net'] },
+    { id: 'erome', hosts: ['erome.com'] },
 ];
 
 const MAX_URL_LENGTH = 2048;
@@ -68,7 +74,14 @@ function validateUserUrl(input) {
     const site = detectSite(hostname);
     if (!site) throw appError('UNSUPPORTED_SITE', 422);
 
-    return { href: parsed.href, hostname, site };
+    // yt-dlp reconoce los enlaces de XNXX en www.xnxx.com y video.xnxx.com.
+    if (site === 'xnxx' && !['www.xnxx.com', 'video.xnxx.com'].includes(hostname)) {
+        parsed.protocol = 'https:';
+        parsed.hostname = 'www.xnxx.com';
+        parsed.port = '';
+    }
+
+    return { href: parsed.href, hostname: parsed.hostname, site };
 }
 
 // ---------------------------------------------------------------------------

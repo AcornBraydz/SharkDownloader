@@ -71,7 +71,14 @@ async function getInfo(url, opts) {
 }
 
 async function infoFromRaw(raw, { signal } = {}) {
-    const sourceFormats = raw.formats?.length ? raw.formats : [raw];
+    let sourceFormats = raw.formats?.length ? raw.formats : [raw];
+    if (raw.extractor_key === 'XHamster') {
+        // El reproductor también anuncia MP4 por altura sin indicar su ancho.
+        const knownQualities = new Set(sourceFormats.filter(format => dimensions(format).width && hasVideo(format))
+            .map(format => dimensions(format).shortSide));
+        sourceFormats = sourceFormats.filter(format => !isDirectHttp(format) || dimensions(format).width ||
+            !knownQualities.has(dimensions(format).shortSide));
+    }
     // Algunos manifiestos de Dailymotion anuncian una altura distinta de la del flujo de video.
     const verifyHlsDimensions = raw.extractor_key === 'Dailymotion';
     const formatsToMeasure = sourceFormats.filter(format => {
@@ -81,7 +88,8 @@ async function infoFromRaw(raw, { signal } = {}) {
         const verifyDirectWidth = raw.extractor_key === 'PornHub' && !width && isDirectHttp(format);
         return (hls && verifyHlsDimensions) || verifyDirectWidth || (!shortSide && (hls || isDirectHttp(format)));
     });
-    const measured = await Promise.all(formatsToMeasure.slice(0, 3).map(async format => {
+    const probeLimit = raw.extractor_key === 'PornHub' ? 4 : 3;
+    const measured = await Promise.all(formatsToMeasure.slice(0, probeLimit).map(async format => {
         const hls = !isDirectHttp(format);
         const { filesize, ...size } = await probeMedia(format.url, { headers: format.http_headers, signal, hls });
         return [format, {
@@ -302,9 +310,9 @@ function isValidMedia(file) {
 /** Versión instalada de yt-dlp (formato AAAA.MM.DD). */
 function getVersion() {
     return new Promise(resolve => {
-        execFile(BINARY_PATH, ['--version'], { windowsHide: true, timeout: 15000 }, (err, stdout) => {
+        track(execFile(BINARY_PATH, ['--version'], { windowsHide: true, timeout: 15000 }, (err, stdout) => {
             resolve(err ? null : String(stdout).trim());
-        });
+        }));
     });
 }
 

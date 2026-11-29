@@ -4,8 +4,8 @@
  * Convierte la lista de formatos de yt-dlp en las opciones que ve el usuario.
  *
  * Reglas:
- *  - La calidad sale solo de width/height reales. Si no se conocen, se dice
- *    "Calidad original" en vez de inventar una resolución.
+ *  - La calidad sale de las dimensiones del formato. Si no se conocen, se
+ *    muestra "Resolución desconocida".
  *  - En videos verticales (1080x1920) la calidad es el lado corto: 1080p.
  *  - Por cada calidad se elige el formato más compatible (H.264 primero) y,
  *    a igual codec, el de mayor bitrate.
@@ -24,7 +24,7 @@ const QUALITY_LADDER = [
     [144, '144p'],
 ];
 
-const UNKNOWN_QUALITY = 'Calidad original';
+const UNKNOWN_QUALITY = 'Resolución desconocida';
 
 function qualityLabel(shortSide) {
     if (!shortSide || !Number.isFinite(shortSide) || shortSide <= 0) return UNKNOWN_QUALITY;
@@ -140,15 +140,17 @@ function buildFormats(info) {
             // HTTP directo descarga más rápido que HLS y suele traer tamaño exacto
             direct: /^https?$/.test(f.protocol || 'https') ? 1 : 0,
             bitrate: f.tbr || f.vbr || 0,
+            ...(f.watermarked && { note: 'Con marca de agua' }),
             url: isDirectHttp(f) ? f.url : null,
             headers: f.http_headers || {},
         };
     });
 
-    // Mejor formato por dimensiones: codec compatible, luego
-    // HTTP directo, luego mayor bitrate.
+    // Mejor formato por dimensiones: sin marca de agua conocida, códec
+    // compatible, HTTP directo y luego mayor bitrate.
     const better = (a, b) =>
-        a.codec !== b.codec ? a.codec > b.codec
+        Boolean(a.note) !== Boolean(b.note) ? !a.note
+            : a.codec !== b.codec ? a.codec > b.codec
             : a.direct !== b.direct ? a.direct > b.direct
                 : a.bitrate > b.bitrate;
     const byResolution = new Map();

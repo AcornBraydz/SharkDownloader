@@ -31,6 +31,7 @@ const config = {
     host: process.env.HOST || '127.0.0.1',
     isProduction: process.env.NODE_ENV === 'production',
     openBrowser: bool('OPEN_BROWSER', false),
+    desktopApp: bool('SHARK_DESKTOP_APP', false),
 
     // Acceso público (opcional y explícito)
     enableTunnel: bool('ENABLE_TUNNEL', false),

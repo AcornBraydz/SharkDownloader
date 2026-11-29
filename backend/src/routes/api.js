@@ -56,19 +56,56 @@ function createApiRouter({ jobs, infoCache }) {
         const { href, site } = validateUserUrl(req.query.url);
         const controller = new AbortController();
         res.on('close', () => { if (!res.writableEnded) controller.abort(); });
-
-        const info = await infoSemaphore.run(() => extractorFor(site).getInfo(href, { signal: controller.signal }));
-        const infoId = infoCache.set({ url: href, site, ...info });
-
-        res.json({
-            infoId,
-            site,
-            title: info.title,
-            thumbnail: info.thumbnail,
-            duration: info.duration,
-            previewAvailable: Boolean(info.preview),
-            formats: info.formats.map(toPublicFormat),
-        });
+        const progressive = site === 'tiktok' && req.query.progressive === '1';
+        let infoId;
+        const cachedFormats = new Map();
+        const firstIds = new Map();
+        const saveInfo = (info, pending = false) => {
+            // Los resultados parciales pueden usarse mientras termina el análisis.
+            const formats = info.formats.map(format => {
+                if (pending && format.resolution) firstIds.set(format.resolution, format.id);
+                const id = firstIds.get(format.resolution) || format.id;
+                const current = id === format.id ? format : { ...format, id };
+                cachedFormats.set(id, current);
+                return current;
+            });
+            const data = { url: href, site, ...info, formats: [...cachedFormats.values()] };
+            const previous = infoId && infoCache.get(infoId);
+            if (previous) Object.assign(previous, data);
+            else infoId = infoCache.set(data);
+            return {
+                infoId,
+                site,
+                title: info.title,
+                thumbnail: info.thumbnail,
+                duration: info.duration,
+                previewAvailable: Boolean(info.preview),
+                ...(info.incomplete && { incomplete: true }),
+                formats: formats.map(toPublicFormat),
+            };
+        };
+        const sendPartial = info => {
+            res.set('Content-Type', 'application/x-ndjson; charset=utf-8');
+            res.set('Cache-Control', 'no-store');
+            res.write(`${JSON.stringify({ ...saveInfo(info, true), pending: true })}\n`);
+        };
+        try {
+            const info = await infoSemaphore.run(() => {
+                controller.signal.throwIfAborted();
+                return extractorFor(site).getInfo(href, {
+                    signal: controller.signal, onPartial: progressive ? sendPartial : undefined,
+                });
+            });
+            if (controller.signal.aborted) return;
+            const result = saveInfo(info);
+            if (res.headersSent) res.end(`${JSON.stringify({ ...result, pending: false })}\n`);
+            else res.json(result);
+        } catch (err) {
+            if (controller.signal.aborted) return;
+            if (!res.headersSent) throw err;
+            logger.warn('No se pudo completar el análisis de TikTok', err);
+            res.end(`${JSON.stringify({ pending: false, incomplete: true })}\n`);
+        }
     });
 
     router.post('/jobs', jobLimiter, (req, res) => {
@@ -82,7 +119,7 @@ function createApiRouter({ jobs, infoCache }) {
 
         const job = jobs.create({
             clientId: req.ip,
-            title: entry.title,
+            title: format.title || entry.title,
             ext: format.ext,
             payload: { url: entry.downloadUrl || entry.url, site: entry.site, format },
         });

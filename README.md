@@ -1,28 +1,34 @@
 # SharkDownloader 🦈
 
-Aplicación web para descargar videos de YouTube, TikTok (sin marca de agua), Twitch, Kick, Instagram, Facebook, X/Twitter, Reddit, Vimeo, Dailymotion, tv.fakings.com, Pornhub y XNXX. El backend usa Node.js + [yt-dlp](https://github.com/yt-dlp/yt-dlp) + ffmpeg; el frontend, React + Vite.
+Aplicación web para descargar videos de YouTube, TikTok (sin marca de agua), Twitch, Kick, Instagram, Facebook, X/Twitter, Reddit, Vimeo, Dailymotion, tv.fakings.com, Pornhub, XNXX, XVideos, Superporn, xHamster, MuyZorras, videospornogratisx.net y Erome. El backend usa Node.js + [yt-dlp](https://github.com/yt-dlp/yt-dlp) + ffmpeg; el frontend, React + Vite.
 
 Para Reddit, puedes pegar el enlace público directo del video en `https://v.redd.it/…`. Si Reddit exige iniciar sesión para consultar la publicación, la app necesita ese enlace directo para descargar el video sin una cuenta.
 
-## Requisitos
+## Instalar en Windows
 
-- [Node.js](https://nodejs.org/) 20.3 o superior.
-- Windows 10/11 (los scripts `.bat`). En macOS/Linux se puede usar con los comandos manuales.
-- Opcional, recomendado para YouTube: [Deno](https://deno.com/) (`winget install DenoLand.Deno`). Las versiones recientes de yt-dlp lo usan para leer YouTube; sin él algunos formatos pueden no aparecer.
-- Opcional, solo para compartir con un enlace público: [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (`winget install --id Cloudflare.cloudflared`).
+1. En Windows 10 u 11 de 64 bits (x64), instala **Node.js 24 LTS** con su instalador de Windows. El instalador incluye npm y añade Node.js al PATH. [Descargar Node.js](https://nodejs.org/en/download/)
+2. Descarga **Shark-Downloader-Windows-x64.zip** y extrae todo el contenido a una carpeta propia, por ejemplo `Documentos\SharkDownloader`. Mantén el ejecutable, su archivo `.config` y las carpetas del ZIP juntos. [Descargar la versión para Windows](https://github.com/AcornBraydz/SharkDownloader/releases/latest/download/Shark-Downloader-Windows-x64.zip)
+3. Abre **Shark Downloader.exe**. En el primer arranque, la aplicación necesita internet para instalar sus dependencias, incluidos FFmpeg y yt-dlp. Espera a que aparezca el campo para pegar el enlace.
+4. Si Windows indica que falta **Microsoft Edge WebView2**, instala el **Evergreen Runtime** y vuelve a abrir la aplicación. [Descargar WebView2](https://developer.microsoft.com/microsoft-edge/webview2/#download)
 
-## Uso rápido
+Para YouTube también se recomienda instalar **Deno** con `winget install --id DenoLand.Deno -e` y volver a abrir la aplicación. [Instalar Deno](https://docs.deno.com/runtime/getting_started/installation/)
 
-| Archivo | Qué hace |
-| --- | --- |
-| `Iniciar_SharkDownloader.bat` | Uso local. Instala dependencias y compila la interfaz la primera vez, arranca el servidor y abre `http://localhost:3001`. |
-| `Compartir_SharkDownloader.bat` | Igual, pero además crea un enlace público `https://….trycloudflare.com` protegido con la contraseña que escribas. |
+## Usar la aplicación
 
-Para cerrar, presiona `Ctrl + C` en la ventana y luego `S`. Así se cancelan las descargas en curso y se borran los temporales.
+1. Pega la URL del video y pulsa **Analizar**.
+2. Elige la calidad y pulsa **Descargar**. El progreso aparece en la fila elegida.
+3. Cuando aparezca **Video descargado**, encontrarás el archivo en la carpeta **Descargas** de Windows. Si ya tienes un archivo con el mismo nombre, la aplicación añade un número al nuevo.
+4. Pulsa **Nuevo video** para pegar otro enlace. Para salir, cierra la ventana. La aplicación detiene su servidor y las descargas activas.
 
-> Al compartir el enlace, las descargas de otras personas salen desde **tu** conexión e IP. Compártelo solo con gente de confianza. Descargar contenido puede ir contra los términos de servicio de las plataformas o los derechos de autor; úsalo de forma responsable.
+Puedes crear un acceso directo al `.exe` en el escritorio para abrirlo con un doble clic. Para actualizar, extrae la nueva versión en una carpeta aparte y abre su ejecutable. Los videos que guardaste siguen en **Descargas**.
 
-## Instalación manual
+Si falla la preparación inicial, comprueba que `node --version` y `npm.cmd --version` funcionen en una terminal nueva. Ejecuta `scripts\preparar.bat` desde Símbolo del sistema para ver el detalle de la instalación y vuelve a abrir el ejecutable.
+
+## Compilar desde el código fuente
+
+En el repositorio, usa Node.js 24 LTS. Para generar el ejecutable de Windows x64, ejecuta `.\desktop\build.ps1` en PowerShell. Para generar el ZIP de distribución con el frontend compilado, ejecuta `.\desktop\package.ps1`. El resultado queda en `dist`.
+
+### Modo web
 
 ```bash
 cd backend
@@ -40,6 +46,8 @@ Desarrollo con recarga en caliente (dos terminales):
 cd backend && npm start
 cd frontend && npm run dev   # http://localhost:5173, con proxy de /api al backend
 ```
+
+El iniciador opcional `scripts\Compartir_SharkDownloader.bat` usa cloudflared para compartir el modo web con una contraseña. La consola muestra el enlace y se puede cerrar con `Ctrl+C`. Las descargas de quienes usen el enlace salen desde tu computadora y tu conexión. [Instalar cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
 
 ## Comandos útiles
 

@@ -13,6 +13,7 @@ const assert = require('node:assert/strict');
 const { createApp } = require('../src/app');
 const { InfoCache } = require('../src/services/infoCache');
 const { JobManager } = require('../src/services/jobManager');
+const { tiktok } = require('../src/extractors');
 
 function makeJobs(runner) {
     return new JobManager({
@@ -82,6 +83,47 @@ test('/api/info valida la URL antes de llamar a yt-dlp', async () => {
             assert.equal((await res.json()).code, code, url);
         }
     } finally {
+        await s.close();
+    }
+});
+
+test('TikTok entrega opciones descargables antes del análisis final y conserva sus IDs', async t => {
+    let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const original = { id: '720', selector: '720', height: 720, resolution: '720×1280', ext: 'mp4' };
+    const replacement = { ...original, id: 'direct', url: 'https://cdn.example/video.mp4', direct: true };
+    t.mock.method(tiktok, 'getInfo', async (_url, { onPartial }) => {
+        onPartial?.({ title: 'Test', formats: [original] });
+        await pending;
+        return { title: 'Test', formats: [replacement, { ...original, id: '480', height: 480, resolution: '480×854' }] };
+    });
+    const s = await startServer();
+    const url = encodeURIComponent('https://www.tiktok.com/@test/video/123');
+    try {
+        const res = await fetch(`${s.base}/api/info?url=${url}&progressive=1`, { signal: AbortSignal.timeout(3000) });
+        assert.match(res.headers.get('content-type'), /application\/x-ndjson/);
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        const first = JSON.parse((await reader.read()).value);
+        assert.equal(first.pending, true);
+        assert.deepEqual(first.formats.map(format => format.id), ['720']);
+
+        const created = await fetch(`${s.base}/api/jobs`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ infoId: first.infoId, formatId: '720' }),
+        });
+        assert.equal(created.status, 202);
+        await created.json();
+        finish();
+
+        const final = JSON.parse((await reader.read()).value);
+        assert.equal(final.pending, false);
+        assert.equal(final.infoId, first.infoId);
+        assert.deepEqual(final.formats.map(format => format.id), ['720', '480']);
+        assert.equal(final.formats[0].url, undefined);
+        assert.equal(s.infoCache.get(final.infoId).formats[0].url, replacement.url);
+        assert.equal((await reader.read()).done, true);
+    } finally {
+        finish();
         await s.close();
     }
 });

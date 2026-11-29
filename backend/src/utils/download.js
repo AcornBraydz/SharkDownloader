@@ -63,7 +63,7 @@ async function downloadToFile(url, destPath, { headers = {}, signal, onProgress 
             { signal: AbortSignal.any(signals) },
         );
     } catch (err) {
-        fs.rm(destPath, { force: true }, () => {});
+        await fs.promises.rm(destPath, { force: true }).catch(() => {});
         if (err && err.code === 'TOO_LARGE') throw err;
         if (signal && signal.aborted) throw appError('CANCELED', 499, err);
         if (stallController.signal.aborted) throw appError('TIMEOUT', 504, err);
